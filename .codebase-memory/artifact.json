@@ -1,11 +1,12 @@
 {
     "schema_version": 2,
-    "commit": "8998f1e74f7721ba1463151046e78ecbd4133855",
-    "indexed_at": "2026-11-13T01:23:33Z",
+    "commit": "c25c2ee23f77a03406a82fda28a4d764d93469a1",
+    "indexed_at": "2026-11-13T02:50:26Z",
     "project": "Users-User-Desktop-untitled-folder",
-    "nodes": 12790,
-    "edges": 48432,
-    "original_size": 48562176,
-    "compressed_size": 8979327,
-    "compression_level": 3
+    "nodes": 12794,
+    "edges": 48459,
+    "original_size": 33751040,
+    "compressed_size": 6583752,
+    "compression_level": 9,
+    "reconcile_basis": "git-clean-head"
 }
