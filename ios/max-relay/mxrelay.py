@@ -56,25 +56,65 @@ import msgpack
 _lock = threading.Lock()
 _mirrors = {}  # userId -> Mirror
 
-# App-icon unread badge counter. The re-signed MAX can no longer drive its own icon badge (its
-# notification pipeline is broken by the bundle spoof — the badge froze on whatever it last set,
-# observed stuck on "1"), so the relay owns it: every pushed message bumps the count and the push
-# carries aps.badge so iOS sets the icon number; opening MAX resets it (the foreground register
-# sends active=YES). Keyed by APNs token = per physical device (all accounts on one install share
-# the token, so the badge is the device's total unread — which is what the icon should show).
-_badge = {}  # apnsToken -> unread count
+# App-icon unread badge = how many CHATS have unread messages (like native MAX), owned entirely by a
+# background BadgePusher thread so it is NEVER computed or pushed from the message delivery path — a
+# slow or failed badge push can therefore never delay or drop a message. Per device (apnsToken; all
+# accounts on one install share the token, and MAX chat ids are global so they don't collide). Each
+# chat's unread count comes from cmd 128 (`unread`), the read event cmd 130 (`unread`->0 on read), and
+# the login response cmd 19 (`chats`, to seed the real state on connect). Badge = chats with unread>0.
+_chat_unread = {}   # apnsToken -> {chatId: unread_message_count}
+_unread_lock = threading.Lock()
+_badge = {}         # apnsToken -> last badge value pushed
 _badge_lock = threading.Lock()
 
-def badge_next(token):
-    if not token: return None
-    with _badge_lock:
-        _badge[token] = _badge.get(token, 0) + 1
-        return _badge[token]
+def unread_set(token, chat_id, count):
+    """Record a chat's unread message count (cheap in-memory write; safe to call from the hot path).
+    A chat drops off the map — and the badge — when its count reaches 0 (read)."""
+    if not token or chat_id is None:
+        return
+    try:
+        cid = int(chat_id); cnt = int(count or 0)
+    except (TypeError, ValueError):
+        return
+    with _unread_lock:
+        d = _chat_unread.setdefault(token, {})
+        if cnt > 0:
+            d[cid] = cnt
+        else:
+            d.pop(cid, None)
 
-def badge_reset(token):
+def unread_count(token):
+    with _unread_lock:
+        return len(_chat_unread.get(token) or {})
+
+def forget_badge(token):
+    """Forget the last-pushed badge so BadgePusher re-asserts the true count (e.g. after an app open
+    zeroes the icon locally)."""
     if not token: return
     with _badge_lock:
         _badge.pop(token, None)
+
+# In-chat suppression (#1). cmd 130 (read) tells us the user just read a chat → they're viewing it.
+# For a short window after, a new message in that SAME chat is suppressed. Per-chat + short TTL =
+# self-expiring and scoped to one chat, so it can never get stuck suppressing the whole app.
+_last_read = {}     # apnsToken -> {chatId: ts}
+_last_read_lock = threading.Lock()
+INCHAT_TTL = int(os.environ.get("MXRELAY_INCHAT_TTL", "3"))
+
+def mark_read(token, chat_id):
+    if not token or chat_id is None: return
+    try: cid = int(chat_id)
+    except (TypeError, ValueError): return
+    with _last_read_lock:
+        _last_read.setdefault(token, {})[cid] = time.time()
+
+def recently_read(token, chat_id):
+    if not token or chat_id is None: return False
+    try: cid = int(chat_id)
+    except (TypeError, ValueError): return False
+    with _last_read_lock:
+        t = _last_read.get(token, {}).get(cid)
+    return bool(t and (time.time() - t) < INCHAT_TTL)
 
 # Persistent APNs HTTP/2 client pool. Previously every push forked a `curl` process, which meant a
 # new TLS handshake per notification — slow and CPU-heavy under load, so notifications lagged. httpx
@@ -109,6 +149,33 @@ def drop_apns_client(cert, key):
     if c is not None:
         try: c.close()
         except Exception: pass
+
+def badge_push(cert, key, bundle, token, n, uid=""):
+    """Silent app-icon badge push (no banner, no sound). BACKGROUND only (BadgePusher). Unlike the
+    message _send path it NEVER prunes a token on error — a transient badge failure must not delete a
+    device that still receives alerts fine."""
+    body = json.dumps({"aps": {"badge": int(n)}})
+    headers = {"apns-topic": bundle, "apns-push-type": "alert", "apns-priority": "10"}
+    try:
+        if _HAVE_HTTPX:
+            try:
+                r = apns_client(cert, key).post(f"https://api.push.apple.com/3/device/{token}",
+                                                headers=headers, content=body.encode("utf-8"))
+                if r.status_code != 200:
+                    print(f"[badge] {uid} HTTP {r.status_code}", flush=True)
+                return
+            except Exception:
+                drop_apns_client(cert, key)  # fall through to curl
+        r = subprocess.run(["curl", "-s", "--http2", "--cert", cert, "--key", key,
+                            "-H", f"apns-topic: {bundle}", "-H", "apns-push-type: alert",
+                            "-H", "apns-priority: 10", "-d", body, "-w", "\n%{http_code}",
+                            f"https://api.push.apple.com/3/device/{token}"],
+                           capture_output=True, text=True, timeout=10)
+        status = (r.stdout or "").rsplit("\n", 1)[-1].strip()
+        if status != "200":
+            print(f"[badge] {uid} HTTP {status}", flush=True)
+    except Exception as e:
+        print(f"[badge] {uid} {e}", flush=True)
 
 # State is held in memory and flushed to disk by a debounced background thread. Callers mutate the
 # dict returned by load_state() under _lock, then call save_state() which only marks it dirty; the
@@ -363,14 +430,9 @@ class Mirror(threading.Thread):
         # category + top-level mc(=chatId) + msgid match MAX's own push format so tapping the banner
         # opens that dialog (MAX reads aps.category, then userInfo["mc"] as chat id via -longLongValue).
         aps = {"alert": {"title": name, "body": text}, "sound": "default"}
-        # app-icon unread badge: absolute count, applied by iOS springboard directly (no NSE needed).
-        # Only for devices whose dylib is badge-capable (it resets the count on open + clears the icon
-        # correctly). Old-dylib devices never send the `active` key, so we skip the badge for them —
-        # otherwise their count would climb forever with nothing to clear it. See badge_ok below.
-        if self.user.get("badge_ok"):
-            n = badge_next(token)
-            if n is not None:
-                aps["badge"] = n
+        # No aps.badge here: the app-icon badge is the real unread-CHAT count, owned by the BadgePusher
+        # thread (fed by cmd 128/130/19) and pushed separately off this hot path — it must not be a
+        # per-message tally, and a badge push must never block message delivery.
         if chat_id is not None:
             # category must match the chat type for MAX to route the tap: 1:1 dialogs have a
             # positive chatId ("Message"), group chats a negative one ("ChatMessage").
@@ -518,8 +580,15 @@ class Mirror(threading.Thread):
             if opcode == 128:
                 sender = field_int(body, "sender"); text = field_str(body, "text")
                 chat_id = field_int(body, "chatId"); msgid = field_int(body, "id")
+                # Badge (#3): this chat's unread message count — cheap in-memory write, no push here.
+                # 0 (own/already-read message) drops the chat from the badge. BadgePusher does the push.
+                unread_set(apns, chat_id, field_int(body, "unread"))
                 muted = {str(x) for x in (self.user.get("muted") or [])}
                 if sender and sender != own and str(chat_id) not in muted and str(sender) not in muted:
+                    # In-chat (#1): the user is actively reading this chat (a read event < INCHAT_TTL
+                    # ago) → they already see it, so don't also push. Cheap in-memory check.
+                    if recently_read(apns, chat_id):
+                        continue
                     # Text message, or (when empty) a sticker / media attachment.
                     label = clean_preview(text) if text else attach_label(body)
                     if label:
@@ -528,6 +597,15 @@ class Mirror(threading.Thread):
                         # Do NOT log sender name or message text: that persists personal content to the
                         # systemd journal in plaintext. chat id + length only is enough for debugging.
                         print(f"[mirror {own}] msg (chat {chat_id}) len={len(label)} -> push", flush=True)
+            elif opcode == 130:
+                # Read / marker update (the user — or another of their devices — read a chat): the new
+                # per-chat `unread` (0 when fully read) lowers the unread-CHAT badge, and the read means
+                # the user is viewing that chat (feeds in-chat suppression). Both cheap, no push here.
+                r_chat = field_int(body, "chatId"); r_unread = field_int(body, "unread")
+                set_unread = field_int(body, "setAsUnread")
+                unread_set(apns, r_chat, 1 if set_unread else (r_unread or 0))
+                if not set_unread:
+                    mark_read(apns, r_chat)
             elif opcode == 137:
                 caller = field_int(body, "callerId"); conv = field_str(body, "conversationId"); ctype = field_str(body, "type") or "AUDIO"
                 # MAX's own VoIP handler (-[OKMPushServiceRegister _processVoIPPushPayload:…], RE'd
@@ -635,11 +713,12 @@ def _reg_sig(user):
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()
 
 def _process_register(uid, user):
-    # A foreground (didBecomeActive) register means the user opened MAX and is reading -> clear this
-    # device's unread badge counter so the next push starts from 1 again. Done before the idempotency
-    # check (and 'active' is in _reg_sig, so an open is never dropped as a duplicate register).
+    # A foreground (didBecomeActive) register means the user opened MAX: the app zeroes its own icon
+    # badge locally, so forget our last-pushed value — BadgePusher then re-asserts the true unread-CHAT
+    # count (which drops as the user reads) within its next tick. ('active' is in _reg_sig, so an open
+    # is never dropped as a duplicate register.)
     if user.get("active"):
-        badge_reset(user.get("apnsToken"))
+        forget_badge(user.get("apnsToken"))
     sig = _reg_sig(user); now = time.time(); prev = _last_reg.get(uid)
     with _lock:
         m = _mirrors.get(uid); alive = bool(m and m.is_alive())
@@ -714,6 +793,37 @@ def supervisor():
             except Exception as e:
                 print(f"[supervisor] {uid}: {e}", flush=True)
 
+
+def badge_pusher():
+    """Owns the app-icon unread-CHAT badge for ALL devices, entirely off the message path. Every
+    INTERVAL it pushes each badge-capable device's unread-chat count when it changed. One thread for
+    the whole fleet; only devices whose count actually changed get a (deduped) silent push."""
+    interval = int(os.environ.get("MXRELAY_BADGE_INTERVAL", "8"))
+    while True:
+        time.sleep(interval)
+        try:
+            with _lock:
+                users = [dict(u) for u in _state.values() if isinstance(u, dict)]
+            for u in users:
+                tok = u.get("apnsToken")
+                if not tok or not u.get("badge_ok"):
+                    continue
+                # Count unread chats EXCLUDING muted ones — a muted chat must not bump the badge.
+                muted = {str(x) for x in (u.get("muted") or [])}
+                with _unread_lock:
+                    chats = list((_chat_unread.get(tok) or {}).keys())
+                n = sum(1 for c in chats if str(c) not in muted)
+                with _badge_lock:
+                    if _badge.get(tok) == n:
+                        continue
+                    _badge[tok] = n
+                bundle = u.get("bundleId") or ""
+                pc, pk = certs_for(bundle)
+                badge_push(pc, pk, bundle, tok, n, str(u.get("userId")))
+        except Exception as e:
+            print(f"[badge] pusher {e}", flush=True)
+
+
 if __name__ == "__main__":
     threading.Thread(target=flusher, daemon=True).start()
     for _ in range(int(os.environ.get("MXRELAY_REG_WORKERS", "4"))):
@@ -722,6 +832,7 @@ if __name__ == "__main__":
     for uid, user in list(load_state().items()):
         start_or_update(user)
     threading.Thread(target=supervisor, daemon=True).start()
+    threading.Thread(target=badge_pusher, daemon=True).start()
     print(f"[relay] listening on 127.0.0.1:8800, {len(_mirrors)} mirrors restored", flush=True)
     ThreadingHTTPServer.request_queue_size = 256  # absorb bursts instead of dropping at backlog 5
     ThreadingHTTPServer.daemon_threads = True

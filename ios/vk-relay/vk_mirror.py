@@ -59,27 +59,124 @@ _lock = threading.Lock()
 _register_lock = threading.Lock()
 _mirrors = {}  # userId -> Mirror
 
-# App-icon unread badge counter. The re-signed VK can no longer drive its own icon badge (its
-# notification pipeline is broken by re-signing — the badge froze on whatever it last set, observed
-# stuck on "1"), so the relay owns it: every pushed alert bumps the count and the push carries
-# aps.badge so iOS sets the icon number; opening VK resets it (the foreground register sends
-# active=YES). Keyed by userId (VK fans one user's alerts out across several rotating APNs tokens,
-# so the user is the stable key, and all fan-out pushes carry the same badge number).
-_badge = {}  # userId -> unread count
+# App-icon unread badge. The re-signed VK can't drive its own icon badge, so the relay owns it. The
+# badge mirrors VK's real UNREAD-CONVERSATIONS count (messages.getConversations filter=unread → count),
+# NOT a per-message tally: it rises on a new chat, falls as chats are read, and survives app opens.
+# A dedicated BadgeSync thread (per user) owns it entirely — it is NEVER computed or pushed from the
+# message delivery path, so a slow/failed badge push can never delay or drop a message. _badge holds
+# the last value we told iOS, to skip redundant badge pushes. Keyed by userId (alerts fan out across
+# the user's rotating APNs tokens; the user is the stable key).
+_badge = {}  # userId -> last badge value pushed
 _badge_lock = threading.Lock()
+# After an app open the app zeroes its own icon badge locally, and the exact order of that vs our
+# re-push is a race we can't win from one push — so for a few seconds after an open BadgeSync re-asserts
+# the true count repeatedly (force=True, bypassing the dedup) to overwrite the local zero. uid -> until_ts.
+_reassert_until = {}
+REASSERT_WINDOW = int(os.environ.get("VKRELAY_BADGE_REASSERT", "7"))
 
-def badge_next(uid):
+def send_badge(uid, n, bundle, u, force=False):
+    """Silently set the app-icon badge to n (a badge-only push shows no banner). Dedup on last value,
+    unless force (used right after an app open to overwrite the app's local zero)."""
     uid = str(uid or "")
-    if not uid: return None
+    if not uid or n is None:
+        return
     with _badge_lock:
-        _badge[uid] = _badge.get(uid, 0) + 1
-        return _badge[uid]
+        if not force and _badge.get(uid) == n:
+            return
+        _badge[uid] = n
+    send_alert_all(uid, bundle, json.dumps({"aps": {"badge": int(n)}}), u)
 
-def badge_reset(uid):
+def mark_badge_reassert(uid):
+    """On an app open: drop the dedup value and open a short window during which BadgeSync keeps
+    re-asserting the true unread count, so the badge does NOT vanish just because the app opened — it
+    stays until the user actually reads the chats."""
     uid = str(uid or "")
-    if not uid: return
     with _badge_lock:
         _badge.pop(uid, None)
+    _reassert_until[uid] = time.time() + REASSERT_WINDOW
+
+def wake_badge(uid):
+    """Non-blocking: nudge this user's BadgeSync to refresh now (e.g. after a new message / app open).
+    Safe to call from the hot path — it only sets an Event, never does I/O."""
+    uid = norm_uid(uid)
+    for th in list(_mirrors.get(uid, []) or []):
+        if isinstance(th, BadgeSync):
+            th.wake.set()
+
+
+# In-chat suppression (#1). When the user reads a chat, VK LongPoll emits code 6 (read incoming) for
+# that peer. For a short window after, a new message in that SAME chat is suppressed — the user is
+# looking at it. Per-chat + short TTL = self-expiring and scoped to one chat, so it can never get
+# stuck suppressing the whole app the way an app-wide foreground flag did. uid -> {peer_id: ts}.
+_last_read = {}
+_last_read_lock = threading.Lock()
+INCHAT_TTL = int(os.environ.get("VKRELAY_INCHAT_TTL", "3"))
+
+def mark_read(uid, peer_id):
+    try:
+        pid = int(peer_id)
+    except (TypeError, ValueError):
+        return
+    with _last_read_lock:
+        _last_read.setdefault(str(uid), {})[pid] = time.time()
+
+def recently_read(uid, peer_id):
+    try:
+        pid = int(peer_id)
+    except (TypeError, ValueError):
+        return False
+    with _last_read_lock:
+        t = _last_read.get(str(uid), {}).get(pid)
+    return bool(t and (time.time() - t) < INCHAT_TTL)
+
+
+# Muted peers (#2). A background refresh (run inside BadgeSync, never the message path) fills this
+# set from push_settings; the hot path only does a cheap set membership test. Fail open: if the set
+# was never loaded the user still gets every notification.
+_muted = {}  # uid -> (frozenset_of_peer_ids, fetched_at)
+_muted_lock = threading.Lock()
+MUTED_TTL = int(os.environ.get("VKRELAY_MUTED_TTL", "60"))
+
+def muted_set(uid):
+    with _muted_lock:
+        v = _muted.get(str(uid))
+    return v[0] if v else frozenset()
+
+def refresh_muted(user):
+    """BACKGROUND ONLY (BadgeSync). Rebuild the user's muted-peer set from messages.getConversations.
+    A conversation's push_settings carries disabled_forever (bool) for a permanent mute and
+    disabled_until (-1 = forever, or a future unix ts) for a timed one — any of those = muted.
+    Self-throttles on MUTED_TTL so it stays off the message path."""
+    uid = str(user.get("userId") or "")
+    now = time.time()
+    with _muted_lock:
+        v = _muted.get(uid)
+    if v and now - v[1] < MUTED_TTL:
+        return
+    peers = set()
+    try:
+        token = ensure_fresh_token(user) or user.get("accessToken")
+        offset = 0
+        while True:
+            r = vk_get("messages.getConversations", token, user=user, count=200, offset=offset)
+            items = (r or {}).get("items") or []
+            for it in items:
+                conv = it.get("conversation") or {}
+                ps = conv.get("push_settings") or {}
+                du = ps.get("disabled_until")
+                if ps.get("disabled_forever") or du == -1 or (isinstance(du, (int, float)) and du > now):
+                    pid = (conv.get("peer") or {}).get("id")
+                    if pid is not None:
+                        peers.add(int(pid))
+            if len(items) < 200:
+                break
+            offset += 200
+            if offset > 1000:   # safety bound
+                break
+        with _muted_lock:
+            _muted[uid] = (frozenset(peers), now)
+    except Exception:
+        pass
 
 
 def certs_for(bundle, voip=False):
@@ -329,20 +426,67 @@ def send_alert_all(uid, bundle, body, u):
         apns_curl(uid, pc, pk, bundle, "alert", tok, body)
 
 
+# Pooled APNs HTTP/2 clients. A per-push `curl` meant a fresh TLS handshake every notification
+# (~1-2s), and because the push is synchronous in the Mirror's LongPoll loop that delay compounded
+# onto the NEXT message. httpx keeps one HTTP/2 connection per cert open and multiplexes all pushes
+# over it, so a push is a request on an already-open socket (~tens of ms). Thread-safe, shared.
+try:
+    import httpx as _httpx
+    _HAVE_HTTPX = True
+except Exception:
+    _HAVE_HTTPX = False
+
+_apns_lock = threading.Lock()
+_apns_clients = {}  # (cert,key) -> httpx.Client
+
+def _apns_client(cert, key):
+    k = (cert, key)
+    c = _apns_clients.get(k)
+    if c is not None:
+        return c
+    with _apns_lock:
+        c = _apns_clients.get(k)
+        if c is None:
+            c = _httpx.Client(http2=True, cert=(cert, key), timeout=_httpx.Timeout(10.0),
+                              limits=_httpx.Limits(max_keepalive_connections=8, max_connections=16,
+                                                   keepalive_expiry=600.0))
+            _apns_clients[k] = c
+        return c
+
+def _drop_apns_client(cert, key):
+    with _apns_lock:
+        c = _apns_clients.pop((cert, key), None)
+    if c is not None:
+        try: c.close()
+        except Exception: pass
+
+def _apns_send(cert, key, topic, ptype, token, body):
+    """Return (status, payload). Pooled httpx first; on a connection error drop the client and fall
+    back to a one-off curl so the push is never lost."""
+    headers = {"apns-topic": topic, "apns-push-type": ptype, "apns-priority": "10"}
+    if ptype == "voip":
+        headers["apns-expiration"] = "0"   # a stale VoIP push must not be stored after hang-up
+    if _HAVE_HTTPX:
+        try:
+            r = _apns_client(cert, key).post(f"https://api.push.apple.com/3/device/{token}",
+                                             headers=headers, content=body.encode("utf-8"))
+            return str(r.status_code), r.text
+        except Exception:
+            _drop_apns_client(cert, key)   # connection went away (GOAWAY/idle close) -> curl fallback
+    expiration = ["-H", "apns-expiration: 0"] if ptype == "voip" else []
+    r = subprocess.run(["curl", "-s", "--http2", "--cert", cert, "--key", key,
+                        "-H", f"apns-topic: {topic}", "-H", f"apns-push-type: {ptype}",
+                        "-H", "apns-priority: 10", *expiration, "-d", body, "-w", "\n%{http_code}",
+                        f"https://api.push.apple.com/3/device/{token}"],
+                       capture_output=True, text=True, timeout=10)
+    out = (r.stdout or "").rsplit("\n", 1)
+    return (out[-1].strip() if len(out) == 2 else ""), (out[0] if len(out) == 2 else (r.stdout or ""))
+
 def apns_curl(uid, cert, key, topic, ptype, token, body):
-    """One APNs HTTP/2 push via curl; prunes a dead token on 410/BadDeviceToken. Shared by the
-    message mirror and the notifications poller."""
+    """One APNs HTTP/2 push over a pooled keep-alive connection (no per-push TLS handshake); prunes a
+    dead token on 410/BadDeviceToken. Shared by the message mirror and the notifications poller."""
     try:
-        # A stale VoIP push can arrive after the caller hangs up; do not let APNs store it.
-        expiration = ["-H", "apns-expiration: 0"] if ptype == "voip" else []
-        r = subprocess.run(["curl", "-s", "--http2", "--cert", cert, "--key", key,
-                            "-H", f"apns-topic: {topic}", "-H", f"apns-push-type: {ptype}",
-                            "-H", "apns-priority: 10", *expiration, "-d", body, "-w", "\n%{http_code}",
-                            f"https://api.push.apple.com/3/device/{token}"],
-                           capture_output=True, text=True, timeout=10)
-        out = (r.stdout or "").rsplit("\n", 1)
-        status = out[-1].strip() if len(out) == 2 else ""
-        payload = out[0] if len(out) == 2 else (r.stdout or "")
+        status, payload = _apns_send(cert, key, topic, ptype, token, body)
         if status == "200":
             print(f"[push] {uid} {ptype} topic={topic} -> 200 OK", flush=True)
             return
@@ -523,11 +667,9 @@ class NotificationsPoller(threading.Thread):
             title, body = format_notification(it)
             if not body:
                 continue
+            # No aps.badge here: the app-icon badge tracks unread CONVERSATIONS only (BadgeSync owns
+            # it). The notifications feed (likes/comments) must not inflate the chat badge.
             aps = {"alert": {"title": title, "body": body}, "sound": "default", "thread-id": "vk-notif"}
-            if u.get("badge_ok"):               # only badge-capable dylibs (they reset on open)
-                n = badge_next(uid)             # app-icon unread badge (absolute count)
-                if n is not None:
-                    aps["badge"] = n
             payload = {"aps": aps}
             tap = notif_tap_data(it, uid)       # native tap target (post/photo/comment/profile)
             if tap:
@@ -585,14 +727,14 @@ class Mirror(threading.Thread):
         #
         # The native show_message payload shows a generic alert on this VK build. Its URL
         # handler opens vk://vk.com/im?sel=<peer> directly in the native conversation instead.
+        # No aps.badge here: the app-icon badge is the real unread-CONVERSATIONS count, owned by the
+        # BadgeSync thread. We only nudge it (non-blocking) so it refreshes right after this message
+        # instead of waiting for its next poll — the badge push itself never runs on this hot path.
         aps = {"alert": {"title": title, "body": text or "📷"}, "sound": "default",
                "thread-id": f"vk-{peer_id}"}
-        if self.user.get("badge_ok"):  # only badge-capable dylibs (they reset on open); see do_POST
-            n = badge_next(self.user.get("userId"))  # app-icon unread badge (absolute count)
-            if n is not None:
-                aps["badge"] = n
         payload = {"aps": aps, "data": {"url": f"vk://vk.com/im?sel={int(peer_id)}"}}
         send_alert_all(str(self.user.get("userId")), bundle, json.dumps(payload, ensure_ascii=False), self.user)
+        wake_badge(self.user.get("userId"))
 
     def push_call(self, token, bundle, caller, video=False, peer_id=0):
         # Our own VoIP payload (ruas_call), consumed by VKRelay.dylib's PushKit hook, which reports
@@ -644,11 +786,26 @@ class Mirror(threading.Thread):
                 entitled = check_entitlement(u.get("udid")); last_check = now
             if not entitled or not (apns and bundle):
                 continue
+            uid = str(u.get("userId"))
             for upd in res.get("updates", []):
-                if not upd or upd[0] != 4:
+                if not upd:
+                    continue
+                # Code 6 = the user read incoming messages in a chat (they're viewing it). Record it
+                # for in-chat suppression (#1). Cheap in-memory write; format is [6, peer_id, local_id].
+                if upd[0] == 6:
+                    if len(upd) > 1:
+                        mark_read(uid, upd[1])
+                    continue
+                if upd[0] != 4:
                     continue
                 flags, peer_id = upd[2], upd[3]
                 if flags & 2:  # outgoing — the user sent it
+                    continue
+                # #1 in-chat: the user is actively reading this chat (read event < INCHAT_TTL ago).
+                if recently_read(uid, peer_id):
+                    continue
+                # #2 muted: the user muted this chat/user/group — cheap set lookup, no API call here.
+                if int(peer_id) in muted_set(uid):
                     continue
                 text = upd[5] if len(upd) > 5 else ""
                 extra = upd[6] if len(upd) > 6 and isinstance(upd[6], dict) else {}
@@ -895,6 +1052,8 @@ def _stop(threads):
     for th in (threads or []):
         try:
             th.stop.set()
+            if hasattr(th, "wake"):
+                th.wake.set()  # wake BadgeSync out of its interval wait so it exits promptly
         except Exception:
             pass
 
@@ -903,12 +1062,75 @@ def _stop(threads):
 # these test devices (matched by the device UDID the hook reports). Every other customer gets NO
 # mirror — no notifications, no calls — while their re-signed VK still carries the Face-ID-loop fix
 # from the dylib. Empty this set to serve everyone (full production rollout).
-TEST_ONLY_UDIDS = {
-    "00008140-00145D163C69801C",  # rovsen.rzayev.2009@gmail.com (iPhone17,1) — USB test device
-    "00008130-00125D492130001C",  # dmitriy@mail.ru (iPhone16,1) — 2nd test device
-    "00008150-000A28EA0C38401C",  # kopeykin-sashulya@mail.ru — 3rd test device
-    "00008140-001434660160801C",  # zfedcenkov@gmail.com — 4th test device
-}
+TEST_ONLY_UDIDS = set()  # 2026-11-15: full rollout to everyone (was 4 test UDIDs; see git bak)
+
+
+def unread_dialogs(user):
+    """Unread-CONVERSATIONS count for the app-icon badge, EXCLUDING muted chats (a muted chat must
+    not bump the badge). We fetch the unread conversations and count only those whose peer is not in
+    the user's muted set. One cheap API call; only ever called from the BadgeSync thread, never the
+    message path."""
+    uid = str(user.get("userId") or "")
+    try:
+        token = ensure_fresh_token(user) or user.get("accessToken")
+        r = vk_get("messages.getConversations", token, user=user, filter="unread", count=200)
+        if not isinstance(r, dict):
+            return None
+        muted = muted_set(uid)
+        items = r.get("items") or []
+        n = 0
+        for it in items:
+            pid = ((it.get("conversation") or {}).get("peer") or {}).get("id")
+            if pid is not None and int(pid) in muted:
+                continue
+            n += 1
+        # If the server reports more unread than we fetched (>200, very rare) and none of the first
+        # page was muted, fall back to the raw count so we never under-report a large backlog.
+        if not muted and isinstance(r.get("count"), int):
+            return int(r["count"])
+        return n
+    except Exception:
+        return None
+
+
+class BadgeSync(threading.Thread):
+    """Owns the app-icon unread badge, entirely off the message delivery path. Every INTERVAL (and
+    immediately when woken by a new message or an app open) it reads VK's real unread-conversations
+    count and silently pushes it: the badge rises on a new chat, falls as chats are read, and is
+    re-asserted after the app zeroes it on open. A slow or failed badge push here can never delay a
+    message, because messages are pushed by the Mirror thread independently."""
+
+    INTERVAL = int(os.environ.get("VKRELAY_BADGE_INTERVAL", "20"))
+
+    def __init__(self, user):
+        super().__init__(daemon=True)
+        self.user = user
+        self.stop = threading.Event()
+        self.wake = threading.Event()
+
+    def run(self):
+        while not self.stop.is_set():
+            reasserting = False
+            try:
+                u = self.user
+                uid = str(u.get("userId"))
+                reasserting = _reassert_until.get(uid, 0) > time.time()
+                if u.get("apnsToken") and u.get("bundleId") and check_entitlement(u.get("udid")):
+                    # Muted-peer set refresh (#2) — background, self-throttled on MUTED_TTL. Kept here
+                    # so the message path never makes this API call.
+                    refresh_muted(u)
+                    if u.get("badge_ok"):
+                        n = unread_dialogs(u)
+                        if n is not None:
+                            # force during the post-open window so the badge survives the app's local
+                            # zero and stays visible until the user actually reads the chats.
+                            send_badge(uid, n, u.get("bundleId"), u, force=reasserting)
+            except Exception as e:
+                print(f"[badge {self.user.get('userId')}] {e}", flush=True)
+            # Poll fast while re-asserting after an open, otherwise on the interval; wake fires early
+            # on a new message / app open.
+            self.wake.wait(2 if reasserting else self.INTERVAL)
+            self.wake.clear()
 
 
 def start_or_update(user):
@@ -936,8 +1158,9 @@ def start_or_update(user):
                 and comparable(current[0].user) == comparable(user)):
             return
         _stop(current)
-        # messages (real-time LongPoll) + уведомления feed + incoming-call ring (calls queue)
-        threads = [Mirror(user), NotificationsPoller(user), CallsPoller(user)]
+        # messages (real-time LongPoll) + уведомления feed + incoming-call ring (calls queue) +
+        # app-icon badge sync (unread-conversations count, off the delivery path)
+        threads = [Mirror(user), NotificationsPoller(user), CallsPoller(user), BadgeSync(user)]
         _mirrors[uid] = threads
         for th in threads:
             th.start()
@@ -989,10 +1212,15 @@ class Handler(BaseHTTPRequestHandler):
         if not uid:
             self.send_response(422); self.end_headers(); return
         user["userId"] = uid
-        # A foreground (didBecomeActive) register means the user opened VK and is reading -> clear this
-        # user's unread icon-badge counter so the next push starts from 1 again.
+        # A foreground (didBecomeActive) register means the user opened VK: the app zeroes its own icon
+        # badge locally. Open a short re-assert window + nudge BadgeSync so it keeps restoring the true
+        # unread-conversations count — the badge then stays visible until the user actually reads the
+        # chats, instead of vanishing the instant the app opens. Non-blocking.
         if user.get("active"):
-            badge_reset(uid)
+            mark_badge_reassert(uid)
+            with _muted_lock:                 # force a fresh mute fetch on open so an un-mute applies at once
+                _muted.pop(str(uid), None)
+            wake_badge(uid)
         # Concurrent APNs and PushKit callbacks can arrive in either order. Serialize the
         # read/update/restart so a partial registration cannot erase the other push token.
         with _register_lock:
