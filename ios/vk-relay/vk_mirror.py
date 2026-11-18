@@ -107,27 +107,58 @@ def wake_badge(uid):
 # In-chat suppression (#1). When the user reads a chat, VK LongPoll emits code 6 (read incoming) for
 # that peer. For a short window after, a new message in that SAME chat is suppressed — the user is
 # looking at it. Per-chat + short TTL = self-expiring and scoped to one chat, so it can never get
-# stuck suppressing the whole app the way an app-wide foreground flag did. uid -> {peer_id: ts}.
+# stuck suppressing the whole app the way an app-wide foreground flag did. uid -> {pid: (ts, local_id)}.
 _last_read = {}
 _last_read_lock = threading.Lock()
 INCHAT_TTL = int(os.environ.get("VKRELAY_INCHAT_TTL", "3"))
+# A read event (code 6) within ACTIVE_WINDOW of a new message means the user is actively viewing that
+# chat; for such a chat we hold the push CONFIRM_DELAY and drop it if VK auto-reads the new message
+# (read-after). Every other chat still notifies instantly — the delay only touches the active chat.
+ACTIVE_WINDOW = float(os.environ.get("VKRELAY_ACTIVE_WINDOW", "45"))
+CONFIRM_DELAY = float(os.environ.get("VKRELAY_CONFIRM_DELAY", "2.0"))
 
-def mark_read(uid, peer_id):
+def mark_read(uid, peer_id, local_id=0):
     try:
         pid = int(peer_id)
     except (TypeError, ValueError):
         return
+    try:
+        lid = int(local_id)
+    except (TypeError, ValueError):
+        lid = 0
     with _last_read_lock:
-        _last_read.setdefault(str(uid), {})[pid] = time.time()
+        d = _last_read.setdefault(str(uid), {})
+        prev = d.get(pid)
+        d[pid] = (time.time(), max(lid, prev[1] if prev else 0))
 
-def recently_read(uid, peer_id):
+def _read_entry(uid, peer_id):
     try:
         pid = int(peer_id)
     except (TypeError, ValueError):
-        return False
+        return None
     with _last_read_lock:
-        t = _last_read.get(str(uid), {}).get(pid)
-    return bool(t and (time.time() - t) < INCHAT_TTL)
+        return _last_read.get(str(uid), {}).get(pid)
+
+def recently_read(uid, peer_id):
+    e = _read_entry(uid, peer_id)
+    return bool(e and (time.time() - e[0]) < INCHAT_TTL)
+
+def read_within(uid, peer_id, window):
+    e = _read_entry(uid, peer_id)
+    return bool(e and (time.time() - e[0]) < window)
+
+def read_after(uid, peer_id, since_ts, msg_id):
+    """The user read this chat up to >= msg_id at/after the message arrived -> they are viewing it.
+    Fail-open (False) when we cannot tell, so a wanted notification is never dropped."""
+    e = _read_entry(uid, peer_id)
+    if not e:
+        return False
+    ts, local_id = e
+    try:
+        mid = int(msg_id)
+    except (TypeError, ValueError):
+        return False
+    return ts >= since_ts - 1.0 and local_id >= mid
 
 
 # Muted peers (#2). A background refresh (run inside BadgeSync, never the message path) fills this
@@ -794,7 +825,7 @@ class Mirror(threading.Thread):
                 # for in-chat suppression (#1). Cheap in-memory write; format is [6, peer_id, local_id].
                 if upd[0] == 6:
                     if len(upd) > 1:
-                        mark_read(uid, upd[1])
+                        mark_read(uid, upd[1], upd[2] if len(upd) > 2 else 0)
                     continue
                 if upd[0] != 4:
                     continue
@@ -842,9 +873,23 @@ class Mirror(threading.Thread):
                     _, avatar = (None, None)
                 else:
                     title, avatar = self.name_avatar(peer_id)
-                print(f"[msg] {u.get('userId')} peer={peer_id} {str(text)[:48]!r} -> push", flush=True)
-                self.push_alert(apns, bundle, title, text, avatar, peer_id,
-                                msg_id=upd[1], sender_id=sender, peer_type=peer_type)
+                def _emit(_t=title, _x=text, _av=avatar, _p=peer_id, _mid=upd[1],
+                          _sid=sender, _pt=peer_type):
+                    print(f"[msg] {u.get('userId')} peer={_p} {str(_x)[:48]!r} -> push", flush=True)
+                    self.push_alert(apns, bundle, _t, _x, _av, _p,
+                                    msg_id=_mid, sender_id=_sid, peer_type=_pt)
+                # #1 in-chat (read-after): in an actively-viewed chat VK auto-reads the new message
+                # within ~1s. Only for a chat read from recently do we hold the push and drop it if
+                # that read lands; every other chat notifies instantly.
+                if read_within(uid, peer_id, ACTIVE_WINDOW):
+                    def _confirm(emit=_emit, _p=peer_id, _mid=upd[1], _t0=now):
+                        time.sleep(CONFIRM_DELAY)
+                        if read_after(uid, _p, _t0, _mid):
+                            return
+                        emit()
+                    threading.Thread(target=_confirm, daemon=True).start()
+                else:
+                    _emit()
 
 
 def _decode_conv_params(conv):
