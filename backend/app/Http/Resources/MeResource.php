@@ -31,6 +31,12 @@ class MeResource extends JsonResource
         // names its iPhone) see that iPhone's subscription; with no iPhone, the account's.
         $device = app(\App\Services\Devices\CurrentDevice::class)->resolve($request);
         $subscription = $device !== null ? $device->activeSubscription : $this->activeSubscription;
+        // Once access has ended, the last term still shows: the app's banner then says
+        // «Подписка закончилась» with «Продлить» instead of saying nothing at all.
+        $subscription ??= ($device ?? $this->resource)->subscriptions()
+            ->where('status', \App\Enums\SubscriptionStatus::Active->value)
+            ->whereNotNull('ends_at')->where('ends_at', '<=', now())
+            ->orderByDesc('ends_at')->first();
 
         return [
             'id' => $this->public_id,

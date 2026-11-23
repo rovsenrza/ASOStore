@@ -57,6 +57,42 @@ it('asks which iPhone a code is for once there are several, without spending the
     expect((int) round(now()->diffInDays($this->a->refresh()->accessEndsAt())))->toBe(60);
 });
 
+it('asks on the site whether a typed-in code extends the connected iPhone or is for a new one', function () {
+    Sanctum::actingAs($this->user);
+    $end = $this->a->accessEndsAt();
+    $code = issueActivationCode(30);
+
+    // One connected iPhone: the site does not guess, and the code stays unspent.
+    $this->postJson('/api/v1/activation/redeem', ['code' => $code])
+        ->assertStatus(409)
+        ->assertJsonPath('error.code', 'DEVICE_TARGET_REQUIRED');
+    expect(ActivationCode::query()->where('code_hash', ActivationCodeService::hash(ActivationCodeService::normalize($code)))->value('status'))
+        ->toBe(\App\Enums\ActivationCodeStatus::Issued)
+        ->and($this->a->accessEndsAt()->equalTo($end))->toBeTrue();
+
+    // «A new iPhone»: the connected one keeps its term.
+    $this->postJson('/api/v1/activation/redeem', ['code' => $code, 'new_device' => true])
+        ->assertCreated()
+        ->assertJsonPath('data.device.connected', false);
+    expect($this->a->accessEndsAt()->equalTo($end))->toBeTrue();
+
+    // Naming the connected iPhone extends it.
+    $this->postJson('/api/v1/activation/redeem', ['code' => issueActivationCode(30), 'device_id' => $this->a->public_id])
+        ->assertCreated();
+    expect($this->a->accessEndsAt()->equalTo($end->copy()->addDays(30)))->toBeTrue();
+});
+
+it('still puts a typed-in code on the only, not yet connected iPhone without asking', function () {
+    $other = userWithRoles(RoleSlug::Customer);
+    $pending = $this->codes->redeem($other, issueActivationCode(30))->device;
+    Sanctum::actingAs($other);
+
+    $this->postJson('/api/v1/activation/redeem', ['code' => issueActivationCode(30)])->assertCreated();
+
+    expect(Device::query()->where('user_id', $other->id)->count())->toBe(1)
+        ->and((int) round(now()->diffInDays($pending->refresh()->accessEndsAt())))->toBe(60);
+});
+
 it('allows five iPhones on one account', function () {
     foreach (range(2, 5) as $_) {
         $this->codes->redeem($this->user, issueActivationCode(30), newDevice: true);

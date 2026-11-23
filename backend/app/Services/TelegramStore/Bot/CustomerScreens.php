@@ -208,24 +208,137 @@ class CustomerScreens
     public function planFor(TelegramStoreCustomer $customer, string $planKey): Screen
     {
         $plan = $this->settings->plans()[$planKey];
-        $rows = $this->accounts->for($customer)->map(fn (User $user) => [Screen::button(
-            '🔄 Продлить '.RenewalAccounts::maskEmail($user->email).' · '.$this->accessLine($user),
-            "rnw:{$planKey}:{$user->public_id}",
-        )])->all();
-        $rows[] = [Screen::button('➕ Новый аккаунт — для другого iPhone', 'pln:'.$planKey)];
+        $rows = [];
+        foreach ($this->accounts->for($customer) as $user) {
+            $email = RenewalAccounts::maskEmail($user->email);
+            $rows[] = [Screen::button('🔄 Продлить '.$email.' · '.$this->accessLine($user), "rnw:{$planKey}:{$user->public_id}")];
+            // A second iPhone joins the same account; without this button the only way was
+            // «Продлить», which silently extends the iPhone already on the account.
+            $rows[] = [Screen::button('➕ Новый iPhone в '.$email, "add:{$planKey}:{$user->public_id}")];
+        }
+        $rows[] = [Screen::button('🆕 Новый аккаунт — для другого iPhone', 'pln:'.$planKey)];
         $rows[] = [Screen::button('‹ Тарифы', 'buy')];
 
         return new Screen(
             '<b>'.e($this->planLabel($planKey, $plan))."</b>\n\n"
-            .'Продлить ваш аккаунт или купить подписку для другого iPhone? При продлении новые дни прибавятся к текущему сроку сами, код вводить не нужно.',
+            ."🔄 <b>Продлить</b> — новые дни прибавятся к iPhone, который уже стоит в аккаунте.\n"
+            .'➕ <b>Новый iPhone</b> — ещё одно устройство в том же аккаунте, со своей подпиской.',
             $rows,
         );
     }
 
-    /** The two ways to register a new account's iPhone, at the same price. */
-    public function registration(string $planKey): Screen
+    /**
+     * An iPhone's term is ending (or has ended): one tap to extend that iPhone, the 3-month plan
+     * first. With $promo (the come-back offer) the discount is already applied to the order.
+     */
+    public function expiryReminder(\App\Models\Device $device, \Illuminate\Support\Carbon $endsAt, string $stage, ?TelegramStorePromoCode $promo = null): Screen
+    {
+        $account = $device->user;
+        $days = (int) now()->startOfDay()->diffInDays($endsAt->copy()->startOfDay(), false);
+        $title = match ($stage) {
+            \App\Services\TelegramStore\ExpiryReminders::SOON => '⏰ <b>Подписка заканчивается через '.Format::days(max(2, $days)).'</b>',
+            \App\Services\TelegramStore\ExpiryReminders::LAST => $days <= 0 ? '⏰ <b>Подписка заканчивается сегодня</b>' : '⏰ <b>Подписка заканчивается завтра</b>',
+            \App\Services\TelegramStore\ExpiryReminders::ENDED => '⌛ <b>Подписка закончилась</b>',
+            default => '🎁 <b>Возвращайтесь со скидкой '.e((string) $promo?->label()).'</b>',
+        };
+        $lines = [
+            $title,
+            '',
+            'iPhone: <b>'.e($this->deviceName($device)).'</b> · '.e(RenewalAccounts::maskEmail($account?->email)),
+            ($endsAt->isPast() ? 'Закончилась: ' : 'Действует до: ').'<b>'.Format::date($endsAt).'</b>',
+            '',
+        ];
+        $lines[] = $endsAt->isPast()
+            ? 'Установленные приложения пока открываются, но без подписки их нельзя обновить, а новые — установить. Обновления MAX, ВКонтакте и банков выходят каждую неделю.'
+            : 'Продлите заранее — новые дни прибавятся к текущему сроку, код вводить не нужно. С подпиской приходят обновления MAX, ВКонтакте и банков и доступен весь каталог.';
+        if ($promo !== null) {
+            $lines[] = '';
+            $lines[] = '<b>Скидка '.e($promo->label()).' на любой срок — 48 часов.</b> Она применится сама, вводить промокод не нужно.';
+        }
+        $lines[] = '';
+        $lines[] = 'Выберите срок 👇';
+
+        return new Screen(implode("\n", $lines), $this->devicePlanRows($device));
+    }
+
+    /**
+     * Plans that extend one iPhone, the 3-month plan first and marked: those who take it come
+     * back for the next term far more often than monthly buyers.
+     *
+     * @return list<list<array<string, string>>>
+     */
+    private function devicePlanRows(\App\Models\Device $device): array
+    {
+        $plans = $this->settings->plans();
+        $first = isset($plans['month3']) ? ['month3' => $plans['month3']] : [];
+        $rows = [];
+        foreach ($first + $plans as $key => $plan) {
+            $rows[] = [Screen::button(($key === 'month3' ? '⭐ ' : '').$this->planLabel($key, $plan), "rnv:{$key}:{$device->public_id}")];
+        }
+        $rows[] = [Screen::button('‹ Меню', 'menu')];
+
+        return $rows;
+    }
+
+    /** Plans for one more iPhone on a known account (access is paid per iPhone). */
+    public function addPlans(TelegramStoreCustomer $customer, User $account): Screen
+    {
+        $rows = [];
+        foreach ($this->settings->plans() as $key => $plan) {
+            $rows[] = [Screen::button($this->planLabel($key, $plan), "add:{$key}:{$account->public_id}")];
+        }
+        $rows[] = [Screen::button('‹ Назад', 'rna:'.$account->public_id)];
+
+        return new Screen(
+            "<b>➕ Новый iPhone в аккаунт</b>\n\n"
+            .'Аккаунт: <b>'.e(RenewalAccounts::maskEmail($account->email))."</b>\n\n"
+            ."У каждого iPhone своя подписка: уже подключённые iPhone не изменятся. После оплаты подключите новый iPhone на сайте в разделе «Мои устройства».\n\n"
+            .'Выберите срок 👇',
+            $rows,
+        );
+    }
+
+    /** An unused code onto a known account: extend which iPhone, or a new one. */
+    public function applyTarget(TelegramStoreOrder $order, User $account): Screen
+    {
+        $rows = $account->devices()->with('activeSubscription')->orderByRaw('udid_hash IS NULL')->orderBy('id')->get()
+            ->map(fn (\App\Models\Device $device) => [Screen::button(
+                '🔄 Продлить '.$this->deviceName($device).' · '.$this->deviceAccess($device),
+                "apd:{$order->public_id}:{$device->public_id}",
+            )])->all();
+        $rows[] = [Screen::button('➕ Новый iPhone в этот аккаунт', "apn:{$order->public_id}:{$account->public_id}")];
+        $rows[] = [Screen::button('‹ Назад', 'use:'.$order->public_id)];
+
+        return new Screen(
+            "<b>🎟 Для какого iPhone этот код?</b>\n\n"
+            ."Заказ #{$order->shortReference()} · {$this->planName($order)} ({$order->duration_days} дней)\n"
+            .'Аккаунт: <b>'.e(RenewalAccounts::maskEmail($account->email))."</b>\n\n"
+            .'Продлить iPhone, который уже в аккаунте, или добавить новый? 👇',
+            $rows,
+        );
+    }
+
+    /**
+     * The two ways to register a new iPhone, at the same price. With $account the iPhone joins
+     * that account; without one the code starts a new account.
+     */
+    public function registration(string $planKey, ?User $account = null): Screen
     {
         $plan = $this->settings->plans()[$planKey];
+
+        if ($account !== null) {
+            return new Screen(
+                '<b>'.e($this->planLabel($planKey, $plan))."</b>\n\n"
+                .'<b>Новый iPhone в аккаунт '.e(RenewalAccounts::maskEmail($account->email)).": как его зарегистрировать?</b> Цена одинаковая.\n\n"
+                ."⚡ <b>Мгновенно</b> — приложения можно ставить сразу после установки профиля. Сертификат временный, и Apple может его отозвать — тогда напишите в поддержку.\n\n"
+                .'🛡 <b>Аккаунт разработчика</b> — регистрация в нашем аккаунте, Apple обрабатывает её до 72 часов.',
+                [
+                    [Screen::button('⚡ Мгновенно', "reg:ins:{$planKey}:{$account->public_id}")],
+                    [Screen::button('🛡 Аккаунт разработчика (до 72 ч)', "reg:std:{$planKey}:{$account->public_id}")],
+                    [Screen::button('‹ Назад', 'adda:'.$account->public_id)],
+                ],
+            );
+        }
 
         return new Screen(
             '<b>'.e($this->planLabel($planKey, $plan))."</b>\n\n"
@@ -333,6 +446,7 @@ class CustomerScreens
                 '📱 '.$this->deviceName($item).' · '.$this->deviceAccess($item),
                 'rnd:'.$item->public_id,
             )])->all();
+            $rows[] = [Screen::button('➕ Новый iPhone в этот аккаунт', 'adda:'.$account->public_id)];
             $rows[] = [Screen::button('‹ Меню', 'menu')];
 
             return new Screen(
@@ -345,11 +459,14 @@ class CustomerScreens
         $device ??= $devices->first();
 
         $rows = [];
+        // The 3-month plan is marked: whoever takes it is far likelier to stay for the next term.
         foreach ($this->settings->plans() as $key => $plan) {
-            $rows[] = [Screen::button($this->planLabel($key, $plan), $device
+            $rows[] = [Screen::button(($key === 'month3' ? '⭐ ' : '').$this->planLabel($key, $plan), $device
                 ? "rnv:{$key}:{$device->public_id}"
                 : "rnw:{$key}:{$account->public_id}")];
         }
+        // Not this iPhone but another one: it gets its own subscription on the same account.
+        $rows[] = [Screen::button('➕ Это для нового iPhone', 'adda:'.$account->public_id)];
         $rows[] = [Screen::button('‹ '.($devices->count() > 1 ? 'Другой iPhone' : 'Меню'), $devices->count() > 1 ? 'rna:'.$account->public_id : 'menu')];
 
         $active = $device ? $device->activeSubscription !== null : $account->activeSubscription !== null;
@@ -386,13 +503,14 @@ class CustomerScreens
         return $end ? ($active ? 'активна до ' : 'закончилась ').Format::date($end) : 'не оплачен';
     }
 
-    public function renewed(TelegramStoreOrder $order, Subscription $subscription, ?User $account = null): Screen
+    public function renewed(TelegramStoreOrder $order, Subscription $subscription, ?User $account = null, bool $newDevice = false): Screen
     {
         $rows = [[Screen::link('👤 Мой аккаунт', rtrim((string) config('app.url'), '/').'/account.html')]];
         $rows[] = [Screen::button('‹ Меню', 'menu')];
         $until = $subscription->ends_at ? 'до <b>'.Format::date($subscription->ends_at).'</b>' : '<b>без ограничения срока</b>';
         $device = $subscription->device;
-        if ($order->add_device && $device !== null && ! $device->isEnrolled()) {
+        // A new iPhone was paid for (an add-device order, or an unused code put on a new iPhone).
+        if (($order->add_device || $newDevice) && $device !== null && ! $device->isEnrolled()) {
             // A new iPhone was paid for: it is connected by installing the profile on that iPhone.
             return new Screen(
                 "✅ <b>Новый iPhone добавлен в аккаунт!</b>\n\n"

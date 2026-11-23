@@ -73,6 +73,10 @@ if ($deltaMigratePerRun > 0) {
 // 07:00–17:00 UTC is 10:00–20:00 in Moscow.
 Schedule::command('store:remind-unused-codes')->hourly()->between('7:00', '17:00')->withoutOverlapping();
 
+// An iPhone's subscription ends in 3 days / today / has ended / ended a while ago (with a
+// discount to come back): one message per stage in the bot, with that iPhone's plans.
+Schedule::command('store:remind-expiring')->hourlyAt(20)->between('7:00', '17:00')->withoutOverlapping();
+
 // Platega payments whose callback never arrived (store orders on the website and in the bot).
 Schedule::call(fn () => app(PlategaPayments::class)->reconcile())
     ->name('platega:reconcile')->everyTwoMinutes()->withoutOverlapping();

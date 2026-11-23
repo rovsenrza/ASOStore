@@ -16,7 +16,8 @@ class ActivationController extends Controller
     /**
      * Puts a code on one of the caller's iPhones: device_id to extend it, new_device for a new
      * iPhone (it becomes a pending device until that iPhone installs the profile). Without
-     * either, the only device takes it; with several, DEVICE_TARGET_REQUIRED asks which.
+     * either, an account with a connected iPhone gets DEVICE_TARGET_REQUIRED (extend it, or is
+     * the code for a new one?); otherwise the only, not yet connected, device takes it.
      */
     public function redeem(Request $request, ActivationCodeService $codes, CustomerDevices $devices): JsonResponse
     {
@@ -29,7 +30,7 @@ class ActivationController extends Controller
             ? Device::query()->where('user_id', $request->user()->id)->where('public_id', strtolower($data['device_id']))->firstOrFail()
             : null;
 
-        $subscription = $codes->redeem($request->user(), $data['code'], $device, (bool) ($data['new_device'] ?? false));
+        $subscription = $codes->redeem($request->user(), $data['code'], $device, (bool) ($data['new_device'] ?? false), askIfConnected: true);
 
         return ApiResponse::ok([
             'subscription' => (new SubscriptionResource($subscription))->resolve($request),

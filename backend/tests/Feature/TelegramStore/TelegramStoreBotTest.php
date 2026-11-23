@@ -682,7 +682,7 @@ describe('renewal', function () {
         // A plan from the plans list or a website link is not an order yet: extend or new account?
         ($this->press)(BUYER_ID, 'plan:month12');
         expect(TelegramStoreOrder::query()->count())->toBe($count)
-            ->and(($this->sentTo)(BUYER_ID)->last())->toContain('Продлить ваш аккаунт');
+            ->and(($this->sentTo)(BUYER_ID)->last())->toContain('<b>Продлить</b>');
 
         ($this->press)(BUYER_ID, 'rnw:month12:'.$account->public_id);
         expect(TelegramStoreOrder::query()->latest('id')->first()->renew_user_id)->toBe($account->id);
@@ -842,17 +842,97 @@ describe('extending without a mix-up', function () {
         expect(($this->sentTo)(BUYER_ID)->last())->toContain('ещё не использован')
             ->and(($this->buttons)(BUYER_ID))->toContain("apl:{$order->public_id}:{$account->public_id}", 'renew2', 'code:'.$order->public_id);
 
+        // The account has an iPhone: the bot asks whether the code extends it or is for a new one.
+        $device = $account->devices()->sole();
         ($this->press)(BUYER_ID, "apl:{$order->public_id}:{$account->public_id}");
+        expect(($this->sentTo)(BUYER_ID)->last())->toContain('Для какого iPhone')
+            ->and(($this->buttons)(BUYER_ID))->toContain("apd:{$order->public_id}:{$device->public_id}", "apn:{$order->public_id}:{$account->public_id}")
+            ->and(app(OrderService::class)->unusedCodes(customer(BUYER_ID)))->toHaveCount(1);
+
+        ($this->press)(BUYER_ID, "apd:{$order->public_id}:{$device->public_id}");
         expect(($this->sentTo)(BUYER_ID)->last())->toContain('Подписка продлена')
             ->and($account->activeSubscription()->first()->ends_at->equalTo($before->copy()->addDays(90)))->toBeTrue()
             ->and(app(OrderService::class)->unusedCodes(customer(BUYER_ID)))->toHaveCount(0);
 
         // A second tap cannot add the days twice, and the plans are back.
-        ($this->press)(BUYER_ID, "apl:{$order->public_id}:{$account->public_id}");
+        ($this->press)(BUYER_ID, "apd:{$order->public_id}:{$device->public_id}");
         expect($account->activeSubscription()->first()->ends_at->equalTo($before->copy()->addDays(90)))->toBeTrue();
         ($this->press)(BUYER_ID, 'renew');
         // Access is paid per iPhone: the plans extend the account's (only) iPhone.
         expect(($this->buttons)(BUYER_ID))->toContain('rnv:month1:'.$account->devices()->sole()->public_id);
+    });
+
+    it('puts an unused code bought for a new iPhone on a new iPhone, leaving the old one as it was', function () {
+        connectFakeAppleTeam();
+        $account = userWithRoles(RoleSlug::Customer);
+        redeemedOnAccount($this, $account);
+        $old = $account->devices()->sole();
+        connectIphone($account, '00008030-0000000000000C33');
+        $before = $old->refresh()->accessEndsAt();
+        $order = unusedOrder($this, 'month3');
+
+        ($this->press)(BUYER_ID, "apl:{$order->public_id}:{$account->public_id}");
+        ($this->press)(BUYER_ID, "apn:{$order->public_id}:{$account->public_id}");
+
+        $new = $account->devices()->whereKeyNot($old->id)->sole();
+        expect($new->isEnrolled())->toBeFalse()
+            ->and((int) round(now()->diffInDays($new->accessEndsAt())))->toBe(90)
+            ->and($old->refresh()->accessEndsAt()->equalTo($before))->toBeTrue()
+            ->and(($this->sentTo)(BUYER_ID)->last())->toContain('Новый iPhone добавлен');
+    });
+
+    it('never puts a code on someone else\'s iPhone', function () {
+        $account = userWithRoles(RoleSlug::Customer);
+        redeemedOnAccount($this, $account);
+        $order = unusedOrder($this);
+        $stranger = userWithRoles(RoleSlug::Customer);
+        $theirs = app(App\Services\Activation\ActivationCodeService::class)->redeem($stranger, issueActivationCode(30))->device;
+
+        ($this->press)(BUYER_ID, "apd:{$order->public_id}:{$theirs->public_id}");
+
+        expect($stranger->subscriptions()->count())->toBe(1)
+            ->and(app(OrderService::class)->unusedCodes(customer(BUYER_ID)))->toHaveCount(1);
+    });
+
+    it('offers a new iPhone on the known account instead of only extending its iPhone', function () {
+        $account = userWithRoles(RoleSlug::Customer);
+        redeemedOnAccount($this, $account);
+        $old = $account->devices()->sole();
+        $before = $old->accessEndsAt();
+
+        // From the plan picked in the shop, and from the renewal of the account's one iPhone.
+        ($this->text)(BUYER_ID, '/start buy_month1');
+        ($this->press)(BUYER_ID, 'plan:month1');
+        expect(($this->buttons)(BUYER_ID))->toContain('rnw:month1:'.$account->public_id, 'add:month1:'.$account->public_id);
+        ($this->press)(BUYER_ID, 'renew2');
+        expect(($this->buttons)(BUYER_ID))->toContain('rnv:month1:'.$old->public_id, 'adda:'.$account->public_id);
+        ($this->press)(BUYER_ID, 'adda:'.$account->public_id);
+        expect(($this->buttons)(BUYER_ID))->toContain('add:month1:'.$account->public_id);
+
+        // Without instant registration on sale the order opens straight away, for a new iPhone.
+        ($this->press)(BUYER_ID, 'add:month1:'.$account->public_id);
+        $order = TelegramStoreOrder::query()->latest('id')->firstOrFail();
+        expect((bool) $order->add_device)->toBeTrue()
+            ->and($order->renew_device_id)->toBeNull()
+            ->and($order->renew_user_id)->toBe($account->id);
+
+        app(OrderService::class)->complete($order, 'mock');
+        expect($account->devices()->count())->toBe(2)
+            ->and($old->refresh()->accessEndsAt()->equalTo($before))->toBeTrue();
+    });
+
+    it('asks how to register the new iPhone of a known account when instant is on sale', function () {
+        config(['instant_certs.enabled' => true, 'instant_certs.api_key' => 'test-key', 'instant_certs.sell' => true]);
+        $account = userWithRoles(RoleSlug::Customer);
+        redeemedOnAccount($this, $account);
+
+        ($this->press)(BUYER_ID, 'add:month1:'.$account->public_id);
+        expect(($this->buttons)(BUYER_ID))->toContain('reg:ins:month1:'.$account->public_id, 'reg:std:month1:'.$account->public_id)
+            ->not->toContain('ext:month1');
+
+        ($this->press)(BUYER_ID, 'reg:ins:month1:'.$account->public_id);
+        $order = TelegramStoreOrder::query()->latest('id')->firstOrFail();
+        expect((bool) $order->add_device)->toBeTrue()->and($order->plan)->toBe(OrderService::INSTANT);
     });
 
     it('never puts a code on an account the buyer has not proved is theirs', function () {

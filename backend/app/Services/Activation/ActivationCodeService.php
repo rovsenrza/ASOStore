@@ -76,9 +76,11 @@ class ActivationCodeService
 
     /**
      * Puts a code's days on one of the user's devices: $device to extend it, $newDevice for a
-     * new (pending) iPhone, neither for the obvious one (DeviceSlots::target).
+     * new (pending) iPhone, neither for the obvious one (DeviceSlots::target). With
+     * $askIfConnected (a code typed in on the site) an account with a connected iPhone must say
+     * which: DEVICE_TARGET_REQUIRED, and the code is not spent.
      */
-    public function redeem(User $user, string $input, ?Device $device = null, bool $newDevice = false): Subscription
+    public function redeem(User $user, string $input, ?Device $device = null, bool $newDevice = false, bool $askIfConnected = false): Subscription
     {
         $code = self::normalize($input);
 
@@ -86,7 +88,7 @@ class ActivationCodeService
             throw new ApiException(ErrorCode::ActivationInvalid);
         }
 
-        return DB::transaction(function () use ($user, $code, $device, $newDevice) {
+        return DB::transaction(function () use ($user, $code, $device, $newDevice, $askIfConnected) {
             $record = ActivationCode::query()->where('code_hash', self::hash($code))->lockForUpdate()->first();
 
             if ($record === null) {
@@ -101,7 +103,7 @@ class ActivationCodeService
 
             // Resolve the device before spending the code: a missing choice must not burn it.
             User::query()->whereKey($user->id)->lockForUpdate()->first();
-            $target = app(DeviceSlots::class)->target($user, $device, $newDevice);
+            $target = app(DeviceSlots::class)->target($user, $device, $newDevice, $askIfConnected);
 
             $record->forceFill([
                 'status' => ActivationCodeStatus::Redeemed,

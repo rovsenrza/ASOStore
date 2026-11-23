@@ -357,12 +357,15 @@ class OrderService
         return $orders->filter(fn (TelegramStoreOrder $order) => $usable->has(self::codeNote($order)))->values();
     }
 
-    /** Puts a paid order's unused code on the account: the days are added to its current term. */
-    public function applyCode(TelegramStoreOrder $order, User $account): Subscription
+    /**
+     * Puts a paid order's unused code on the account: onto $device (its days are added to that
+     * iPhone's term), or onto a new pending iPhone with $newDevice.
+     */
+    public function applyCode(TelegramStoreOrder $order, User $account, ?\App\Models\Device $device = null, bool $newDevice = false): Subscription
     {
         $code = $this->activationCode($order) ?? throw new RuntimeException('The order has no code.');
 
-        return $this->codes->redeem($account, $code);
+        return $this->codes->redeem($account, $code, $device, $newDevice);
     }
 
     public function activationCode(TelegramStoreOrder $order): ?string

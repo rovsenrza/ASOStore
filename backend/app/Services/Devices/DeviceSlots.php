@@ -30,7 +30,7 @@ class DeviceSlots
      *   on the account; a new pending device when the account has none. With several devices
      *   the caller must say which (DEVICE_TARGET_REQUIRED).
      */
-    public function target(User $user, ?Device $target = null, bool $newDevice = false): Device
+    public function target(User $user, ?Device $target = null, bool $newDevice = false, bool $askIfConnected = false): Device
     {
         if ($target !== null) {
             if ($target->user_id !== $user->id) {
@@ -41,6 +41,11 @@ class DeviceSlots
         }
 
         $devices = $user->devices()->orderBy('id')->get();
+        // A person typing a code in can mean the iPhone already on the account or a new one:
+        // once any iPhone is connected, guessing would silently put a new iPhone's days on it.
+        if ($askIfConnected && ! $newDevice && $devices->contains(fn (Device $device) => $device->isEnrolled())) {
+            throw new ApiException(ErrorCode::DeviceTargetRequired);
+        }
         if (! $newDevice) {
             if ($devices->count() === 1) {
                 return $devices->first();

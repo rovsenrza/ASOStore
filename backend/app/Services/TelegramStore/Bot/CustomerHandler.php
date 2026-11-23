@@ -155,7 +155,7 @@ class CustomerHandler
         }
 
         // Buying and paying need a subscription to the news channel.
-        if (preg_match('/^(buy|buy2|buynew|buyext|renew|renew2|plan:\w+|pln:\w+|ext:\w+|lnk:\w+|reg:\w+:\w+(:\w+)?|rna:\w+|rnw:\w+:\w+|rnv:\w+:\w+|(order|bal|pay:\w+|paid|mockpay|promo):[0-9a-z]{26})$/', $data) === 1 && $this->held($ctx, $data)) {
+        if (preg_match('/^(buy|buy2|buynew|buyext|renew|renew2|plan:\w+|pln:\w+|ext:\w+|lnk:\w+|reg:\w+:\w+(:\w+)?|rna:\w+|rnw:\w+:\w+|rnv:\w+:\w+|add:\w+:\w+|adda:\w+|(order|bal|pay:\w+|paid|mockpay|promo):[0-9a-z]{26})$/', $data) === 1 && $this->held($ctx, $data)) {
             return;
         }
 
@@ -228,7 +228,59 @@ class CustomerHandler
                 return;
             }
             $this->messenger->answer($ctx);
-            $this->applyUnused($ctx, $order, $account);
+            // An account with an iPhone already: ask which iPhone the code is for, so a code
+            // bought for a new iPhone is not silently added to the old one.
+            $account->devices()->exists()
+                ? $this->messenger->show($ctx, $this->screens->applyTarget($order, $account))
+                : $this->applyUnused($ctx, $order, $account);
+
+            return;
+        }
+
+        // …onto this iPhone of a known account (apd), or onto a new iPhone of it (apn).
+        if (preg_match('/^(apd|apn):'.self::ORDER.':(\w+)$/', $data, $match)) {
+            $order = $this->unusedOrder($ctx, $match[2]);
+            $device = $match[1] === 'apd' ? \App\Models\Device::query()->where('public_id', $match[3])->first() : null;
+            $account = $match[1] === 'apd'
+                ? ($device ? $this->accounts->for($customer)->first(fn (User $user) => $user->id === $device->user_id) : null)
+                : $this->accounts->find($customer, $match[3]);
+            if (! $order || ! $account) {
+                $this->messenger->answer($ctx, $order ? 'Аккаунт не найден.' : 'Этот код уже использован.', true);
+                $this->messenger->show($ctx, $this->screens->orders($customer));
+
+                return;
+            }
+            $this->messenger->answer($ctx);
+            $this->applyUnused($ctx, $order, $account, $device, $match[1] === 'apn');
+
+            return;
+        }
+
+        // One more iPhone on a known account: its plans (adda), then how to register it (add).
+        if (preg_match('/^adda:(\w+)$/', $data, $match)) {
+            $account = $this->accounts->find($customer, $match[1]);
+            $this->messenger->answer($ctx, $account ? null : 'Аккаунт не найден.', ! $account);
+            $this->messenger->show($ctx, $account ? $this->screens->addPlans($customer, $account) : $this->screens->renew($customer));
+
+            return;
+        }
+        if (preg_match('/^add:(\w+):(\w+)$/', $data, $match)) {
+            $account = $this->accounts->find($customer, $match[2]);
+            if (! $account || $this->planMissing($match[1])) {
+                $this->messenger->answer($ctx, 'Этот вариант больше недоступен.', true);
+                $this->messenger->show($ctx, $this->screens->renew($customer));
+
+                return;
+            }
+            if ($account->devices()->count() >= \App\Services\Devices\DeviceSlots::limit()) {
+                $this->messenger->answer($ctx, 'В аккаунте уже '.\App\Services\Devices\DeviceSlots::limit().' устройств — больше добавить нельзя.', true);
+
+                return;
+            }
+            $this->messenger->answer($ctx);
+            $this->instant->offered()
+                ? $this->messenger->show($ctx, $this->screens->registration($match[1], $account))
+                : $this->startOrder($ctx, $match[1], $account, OrderService::STANDARD, null, true);
 
             return;
         }
@@ -545,17 +597,17 @@ class CustomerHandler
         return $this->orders->unusedCodes($ctx->customer)->first(fn (TelegramStoreOrder $order) => $order->public_id === strtolower($reference));
     }
 
-    private function applyUnused(Context $ctx, TelegramStoreOrder $order, User $account): void
+    private function applyUnused(Context $ctx, TelegramStoreOrder $order, User $account, ?\App\Models\Device $device = null, bool $newDevice = false): void
     {
         try {
-            $subscription = $this->orders->applyCode($order, $account);
+            $subscription = $this->orders->applyCode($order, $account, $device, $newDevice);
         } catch (\Throwable $exception) {
             report($exception);
             $this->messenger->show($ctx, $this->screens->code($order));
 
             return;
         }
-        $this->messenger->show($ctx, $this->screens->renewed($order, $subscription, $account));
+        $this->messenger->show($ctx, $this->screens->renewed($order, $subscription, $account, $newDevice));
     }
 
     /** Shows the unused-code screen instead of selling another subscription; false when there is none. */

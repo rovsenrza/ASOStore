@@ -132,9 +132,9 @@ class PromoService
     /**
      * Remembers a code from a "promo_<CODE>" start link; the next order gets it.
      */
-    public function remember(int $telegramUserId, TelegramStorePromoCode $promo): void
+    public function remember(int $telegramUserId, TelegramStorePromoCode $promo, ?int $hours = null): void
     {
-        Cache::put($this->pendingKey($telegramUserId), $promo->code, now()->addDays(7));
+        Cache::put($this->pendingKey($telegramUserId), $promo->code, $hours ? now()->addHours($hours) : now()->addDays(7));
     }
 
     /** Applies a remembered code to a new order, silently skipping one that no longer fits. */
