@@ -2,7 +2,7 @@
   "data": [
     {
       "id": "01m3d8a50ye2gayswgbwggqd2f",
-      "product": "iPhone15,2",
+      "product": "iPhone17,1",
       "family": "IPHONE",
       "os_version": "22A3354",
       "udid_hint": "••••-6F70",
@@ -12,11 +12,70 @@
         "status": "ELIGIBLE",
         "reason": null,
         "updated_at": "2026-09-25T21:42:29Z"
-      }
+      },
+      "name": null,
+      "model": "iPhone 16 Pro",
+      "connected": true,
+      "method": "apple",
+      "access": {
+        "active": true,
+        "unlimited": false,
+        "ends_at": "2026-12-25T09:00:00Z",
+        "days_left": 32
+      },
+      "state": "ready"
+    },
+    {
+      "id": "01m3d8a50ye2gayswgbwggqd2g",
+      "product": "iPhone15,4",
+      "family": "IPHONE",
+      "os_version": "22A3354",
+      "udid_hint": "••••-6F70",
+      "enrolled_at": "2026-09-25T21:42:29Z",
+      "storefront_claimed": false,
+      "registration": {
+        "status": "APPLE_PENDING",
+        "reason": null,
+        "updated_at": "2026-09-25T21:42:29Z"
+      },
+      "name": null,
+      "model": "iPhone 15",
+      "connected": true,
+      "method": "apple",
+      "access": {
+        "active": true,
+        "unlimited": false,
+        "ends_at": "2027-01-20T09:00:00Z",
+        "days_left": 58
+      },
+      "state": "waiting"
+    },
+    {
+      "id": "01m3d8a50ye2gayswgbwggqd2h",
+      "product": null,
+      "family": "IPHONE",
+      "os_version": "22A3354",
+      "udid_hint": null,
+      "enrolled_at": null,
+      "storefront_claimed": false,
+      "registration": null,
+      "name": null,
+      "model": null,
+      "connected": false,
+      "method": "instant",
+      "access": {
+        "active": true,
+        "unlimited": false,
+        "ends_at": "2026-12-23T09:00:00Z",
+        "days_left": 30
+      },
+      "state": "connect"
     }
   ],
   "meta": {
-    "request_id": "01j0example0request0id0000"
+    "request_id": "01j0example0request0id0000",
+    "limit": 5,
+    "can_add": true
   },
   "error": null
 }

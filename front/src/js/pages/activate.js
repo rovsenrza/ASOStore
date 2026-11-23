@@ -107,6 +107,13 @@ function renderActivationForm() {
       }
     },
     onSuccess: load,
+    // An iPhone is on the account already: not an error, a question — extend it or a new one?
+    // The code is not spent until the answer is sent.
+    onError: (error) => {
+      if (error?.code !== 'DEVICE_TARGET_REQUIRED') return false;
+      form.querySelector('.form-status')?.replaceChildren(paragraph('Выберите iPhone, для которого этот код, и нажмите кнопку ещё раз.', 'notice'));
+      return true;
+    },
   });
 
   stageState.append(form);
@@ -121,6 +128,8 @@ async function showDeviceChoice(form) {
     `${device.model ?? 'iPhone'}${device.connected ? ` ••${(device.udid_hint ?? '').slice(-4)}` : ' (ещё не подключён)'}`,
     device.access.active ? (device.access.unlimited ? 'бессрочно' : `до ${new Date(device.access.ends_at).toLocaleDateString('ru-RU')}`) : 'доступ закончился')),
   choice('new', '➕ Новый iPhone', 'добавить в аккаунт ещё одно устройство'));
+  // An answer is required before the code is sent again.
+  list.querySelector('input')?.setAttribute('required', '');
   field.hidden = false;
 }
 

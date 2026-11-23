@@ -6,6 +6,17 @@ import { applyTelegramLinks, loadOffer } from '../store-offer.js';
 // whose app stopped working must still be able to reach us.
 const { api, t } = boot();
 loadOffer(api).then((offer) => applyTelegramLinks(offer));
+
+// A link to one problem (/support.html#developer-mode, from the bot or a support reply) opens it.
+const openLinked = () => {
+  const target = location.hash.length > 1 ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null;
+  if (target instanceof HTMLDetailsElement) {
+    target.open = true;
+    target.scrollIntoView({ block: 'start' });
+  }
+};
+openLinked();
+window.addEventListener('hashchange', openLinked);
 const form = document.querySelector('#support-form');
 const emailField = document.querySelector('#support-email-field');
 

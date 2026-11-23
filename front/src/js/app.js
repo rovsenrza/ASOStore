@@ -9,6 +9,14 @@ import { guideToSafari } from './safari.js';
 export function boot() {
   const { api, mock } = createRuntime();
   const t = createTranslator(ru);
+  // A visitor never sees a script's own message («Cannot read properties…»): a failure without
+  // an API code is ours, said plainly; the details stay in the console.
+  const apiError = t.error;
+  t.error = (error) => {
+    if (error?.code) return apiError(error);
+    console.error(error);
+    return t('errors.INTERNAL');
+  };
 
   document.querySelectorAll('[data-year]').forEach((node) => { node.textContent = new Date().getFullYear(); });
 
@@ -95,9 +103,13 @@ async function showAccountInHeader(api) {
     login.textContent = 'Аккаунт';
     login.href = '/account.html';
   }
+  const menuAccount = header.querySelector('.site-nav__account');
+  if (menuAccount) menuAccount.textContent = 'Аккаунт';
   const start = header.querySelector('.site-header__actions .btn--primary');
   if (start) {
-    start.textContent = 'Мои устройства';
+    // On a phone the header has room for an icon, not for «Мои устройства» next to the menu.
+    start.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M10.5 18.5h3"/></svg><span class="site-header__label">Мои устройства</span>';
+    start.setAttribute('aria-label', 'Мои устройства');
     start.href = '/devices.html';
   }
   header.classList.add('is-signed-in');
@@ -127,7 +139,10 @@ export function renderError(container, t, error, onRetry) {
   text.textContent = t.error(error);
   notice.append(text);
 
-  if (error?.requestId) {
+  // The request code only helps support with a failure nobody can fix by themselves; for a
+  // known problem the message already says what to do.
+  const unexpected = !error?.code || ['INTERNAL', 'SERVICE_UNAVAILABLE'].includes(error.code) || !t.has(`errors.${error.code}`);
+  if (error?.requestId && unexpected) {
     const id = document.createElement('p');
     id.className = 'request-id';
     id.textContent = t('common.requestId', { id: error.requestId });
@@ -176,8 +191,19 @@ export function renderStage(container, t, stage, { tone = 'notice', next = null,
     const href = t(`status.${stage}.href`);
     link.href = next && href === '/login.html' ? `${href}?next=${encodeURIComponent(next)}` : href;
     link.textContent = t(`status.${stage}.action`);
-    link.className = 'text-link';
+    link.className = 'btn btn--primary btn--small notice__action';
     block.append(link);
+  }
+  // A guest may have no account yet: the way to create one sits right under «Войти».
+  if (stage === 'signed_out') {
+    const links = document.createElement('p');
+    links.className = 'notice__links';
+    const register = document.createElement('a');
+    register.className = 'text-link';
+    register.href = next ? `/register.html?next=${encodeURIComponent(next)}` : '/register.html';
+    register.textContent = 'Создать аккаунт';
+    links.append('Нет аккаунта? ', register);
+    block.append(links);
   }
 
   container.append(block);

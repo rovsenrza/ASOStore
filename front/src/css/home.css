@@ -82,8 +82,16 @@
 }
 
 @media (width <= 520px) {
+  /* The headline is four lines, not six, and the hero ends where its picture does: the icons
+     peek into the first screen instead of sitting a screen below an empty blue field. */
+  .hero { min-height: 0; padding-top: 64px; }
+  .hero__inner { padding-block: var(--s6) 0; gap: 0; }
+  .hero h1 { max-width: none; margin-bottom: var(--s4); font-size: clamp(1.75rem, .9rem + 4.2vw, 2.3rem); line-height: 1.05; }
+  .hero__lead { margin-bottom: var(--s5); font-size: var(--text-md); }
+  .hero__actions { gap: var(--s2); }
   .hero__actions .btn { flex: 1 1 100%; }
-  .stage { max-width: 360px; }
+  .hero__note { margin-top: var(--s4); }
+  .stage { width: min(100%, 340px); margin-top: var(--s2); }
 }
 
 /* Category rail */
@@ -139,16 +147,24 @@
   padding: var(--s5) 0 0;
   list-style: none;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+
+  /* Equal columns: a long name («Газпромбанк») no longer shrinks its neighbours' icons. */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--s4) var(--s3);
 }
-.rail__icons li { display: grid; justify-items: center; gap: var(--s2); text-align: center; font-size: var(--text-xs); font-weight: 500; line-height: 1.25; }
+.rail__icons li { min-width: 0; display: grid; justify-items: center; align-content: start; gap: var(--s2); text-align: center; font-size: var(--text-xs); font-weight: 500; line-height: 1.25; overflow-wrap: anywhere; }
 .rail__icons img { width: 100%; max-width: 72px; height: auto; aspect-ratio: 1; border-radius: 23%; box-shadow: 0 10px 22px rgb(6 22 77 / 18%); }
 
 @media (width <= 760px) {
-  .rail__intro { grid-template-columns: 1fr; }
+  .rail__intro { grid-template-columns: 1fr; margin-bottom: var(--s5); }
   .rail__controls { grid-column: 1; justify-self: start; }
-  .rail__panel { min-height: 0; }
+  .rail__panel { min-height: 0; padding: var(--s5); border-radius: var(--r-lg); }
+  .rail__panel h3 { font-size: 1.6rem; }
+  .rail__icons img { width: 56px; max-width: 100%; }
+}
+
+@media (width <= 420px) {
+  .rail__icons { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 /* How it works */
@@ -251,6 +267,12 @@
   .phone { width: min(230px, 60vw); }
 }
 
+@media (width <= 600px) {
+  /* The phone illustration repeats the steps above it and cost a full screen of scrolling. */
+  .how__device { display: none; }
+  .steps { margin-bottom: var(--s5); }
+}
+
 @media (width <= 520px) {
   .how__inner > h2 { max-width: 15ch; }
   .steps { margin-top: var(--s5); }
@@ -295,10 +317,20 @@
 
 @media (width <= 760px) {
   .catalog__head { grid-template-columns: 1fr; }
-  .chips { flex-wrap: nowrap; overflow-x: auto; margin-inline: calc(var(--gutter) * -1); padding-inline: var(--gutter); scrollbar-width: none; }
+  .chips { margin-top: var(--s5); flex-wrap: nowrap; overflow-x: auto; margin-inline: calc(var(--gutter) * -1); padding-inline: var(--gutter); scrollbar-width: none; }
   .chip { flex: none; }
   .wall { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
-  .wall__item img { width: 68px; height: 68px; }
+  .wall__item img { width: 64px; height: 64px; }
+
+  /* Three or four rows of icons, then «Показать все» — not sixty icons in one column. */
+  .wall.is-capped > .wall__item:nth-child(n + 13 of :not([hidden])) { display: none; }
+  .wall__more { width: 100%; margin-top: var(--s5); }
+  .catalog__foot { margin-top: var(--s6); }
+  .catalog__foot .btn { width: 100%; }
+}
+
+@media (width > 760px) {
+  .wall__more { display: none; }
 }
 
 /* Honesty */

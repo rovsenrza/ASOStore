@@ -24,10 +24,15 @@
   margin: 0 auto;
   padding: clamp(40px, 6vw, 80px) 0 var(--section);
   display: grid;
+
+  /* One column that never grows past the page: a long row inside (screenshots, a URL)
+     scrolls or wraps within it instead of widening every app page on a phone. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s7);
 }
+.page-body > * { min-width: 0; }
 .page-body h2 { font-size: clamp(1.5rem, 1.1rem + 1.6vw, 2.3rem); margin-bottom: var(--s4); }
-.prose { max-width: 70ch; color: var(--ink-2); line-height: 1.7; }
+.prose { max-width: 70ch; color: var(--ink-2); line-height: 1.7; overflow-wrap: anywhere; }
 .prose h3 { margin: var(--s6) 0 var(--s2); font: 600 var(--text-lg)/1.3 var(--font-text); letter-spacing: 0; color: var(--ink); }
 .prose p:last-child { margin-bottom: 0; }
 .prose a { color: var(--blue); }
@@ -84,6 +89,14 @@
 .notice--ok { background: #ecf8f3; border-color: #c9ecdf; }
 .notice--ok b { color: var(--green); }
 .notice .request-id { margin-top: var(--s2); font-size: var(--text-xs); }
+
+/* A status block's next step is a real button, not a small text link under the paragraph. */
+.notice .notice__action { margin-top: var(--s4); }
+.notice__links { margin-top: var(--s3); display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); font-size: var(--text-sm); }
+
+@media (width <= 560px) {
+  .notice .notice__action { width: 100%; }
+}
 
 .loading-line { display: flex; align-items: center; gap: var(--s3); color: var(--ink-2); }
 .status-pulse { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--blue); animation: pulse 1.6s var(--ease-in-out) infinite; }
@@ -195,6 +208,13 @@ button.text-link:disabled { color: var(--ink-2); cursor: default; }
 }
 .faq details[open] summary::after { transform: rotate(45deg); background-color: var(--mist-2); }
 .faq details p { max-width: 68ch; margin: 0 0 var(--s5); color: var(--ink-2); }
+.faq details p + p, .faq details .fix-steps + p { margin-top: calc(var(--s3) - var(--s5)); }
+.faq details a { color: var(--blue); font-weight: 600; }
+
+/* Numbered fix steps inside a problem: short, scannable, the exact taps to make. */
+.fix-steps { max-width: 68ch; margin: 0 0 var(--s5); padding-left: 1.4em; display: grid; gap: var(--s2); color: var(--ink-2); line-height: 1.55; }
+.fix-steps li::marker { color: var(--blue); font-weight: 700; }
+.faq details:target { scroll-margin-top: 96px; }
 
 /* Pricing on the blue field (homepage section and pricing page) */
 .pricing {
@@ -313,6 +333,23 @@ button.text-link:disabled { color: var(--ink-2); cursor: default; }
   .packages { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* Phones: the five terms and the two registration cards fit in about one screen, so the price
+   and «Оплатить» are reached without a long scroll. */
+@media (width <= 560px) {
+  .plan-list { gap: var(--s2); }
+  .plan-option { min-height: 64px; padding: var(--s3) var(--s4); }
+  .plan-option b { font-size: 1.0625rem; }
+  .plan-option small { font-size: var(--text-xs); }
+  .plan-option strong { font-size: 1.3rem; }
+  .plan-option--reg { padding: var(--s3) var(--s4); }
+  .offer { gap: var(--s4); padding: var(--s5); border-radius: var(--r-lg); }
+  .offer__total { font-size: 3rem; }
+
+  /* The purchase page already says what it sells in its own title. */
+  .pricing--page .packages__choose > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .pricing--page .packages__lead { margin-bottom: 0; font-size: var(--text-md); }
+}
+
 /* Telegram: the bot, the news channel and support (homepage, purchase and support pages) */
 .tg-glyph { width: 20px; height: 20px; flex: none; }
 .telegram { padding-block: var(--section); background: var(--mist); }
@@ -389,9 +426,28 @@ button.text-link:disabled { color: var(--ink-2); cursor: default; }
 .device-card { display: grid; justify-items: center; gap: var(--s4); }
 .device-card__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); }
 
+/* Phones: two iPhones per row, drawn smaller, so three iPhones are one screen and not three. */
+@media (width <= 560px) {
+  .device-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s5) var(--s3); }
+  .device-grid > * { min-width: 0; }
+  .iphone--add .iphone__model { overflow-wrap: anywhere; }
+  .device-card { grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+  .device-card .iphone { width: 100%; max-width: 196px; padding: 6px; border-radius: 28px; }
+  .device-card .iphone__island { top: 13px; height: 13px; }
+  .device-card .iphone__screen { padding: 32px 8px 14px; border-radius: 23px; gap: 4px; }
+  .device-card .iphone__status { padding: 3px 8px 3px 7px; gap: 6px; font-size: .68rem; }
+  .device-card .iphone__model { margin-top: 2px; font-size: .92rem; }
+  .device-card .iphone__days { font-size: .68rem; }
+  .device-card .iphone__days b { font-size: 2.4rem; }
+  .device-card .iphone__meta { font-size: .64rem; }
+  .device-card__actions { flex-direction: column; align-items: stretch; width: 100%; }
+  .device-card__actions .btn { width: 100%; }
+}
+
 .iphone {
   --tone: #16c47f;
   --tone-soft: rgb(22 196 127 / 55%);
+
   position: relative;
   width: min(100%, 196px);
   aspect-ratio: 9 / 18.6;
@@ -425,11 +481,13 @@ button.text-link:disabled { color: var(--ink-2); cursor: default; }
 .iphone--bad .iphone__screen { background: radial-gradient(120% 70% at 50% 0%, rgb(224 38 60 / 35%), transparent 70%), linear-gradient(170deg, #3b4a7c, #1b2654 60%, #0c1438); }
 .iphone__status { display: inline-flex; align-items: center; gap: 8px; padding: 5px 11px 5px 9px; border-radius: 99px; background: rgb(0 0 0 / 22%); font-size: .78rem; font-weight: 600; backdrop-filter: blur(6px); }
 .pulse { position: relative; width: 10px; height: 10px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 0 var(--tone-soft); animation: device-pulse 1.8s ease-out infinite; }
+
 @keyframes device-pulse {
   0% { box-shadow: 0 0 0 0 var(--tone-soft); }
   70% { box-shadow: 0 0 0 11px transparent; }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
+
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } .iphone, .iphone:hover { transition: none; transform: none; } }
 .iphone__model { margin-top: 6px; font: 700 1.15rem/1.15 var(--font-display); letter-spacing: -.01em; }
 .iphone__term { margin-bottom: 8px; font-size: .8rem; color: var(--on-blue-2); }

@@ -155,11 +155,13 @@ p { text-wrap: pretty; }
   white-space: nowrap;
   transition: opacity var(--t-fast), background var(--t-fast);
 }
-@media (max-width: 1320px) { .site-nav a { padding-inline: 9px; } }
+
+@media (width <= 1320px) { .site-nav a { padding-inline: 9px; } }
 .site-nav a:hover { opacity: 1; background: rgb(11 27 69 / 6%); }
 .site-nav a[aria-current="page"] { opacity: 1; font-weight: 600; }
 .site-header__actions { display: flex; align-items: center; gap: var(--s2); }
 .menu-toggle { display: none; }
+.site-nav .site-nav__account { display: none; }
 
 /* Homepage: the header sits on the blue field until the page scrolls */
 .site-header--on-blue:not(.is-scrolled) {
@@ -189,30 +191,74 @@ p { text-wrap: pretty; }
     background: transparent;
     cursor: pointer;
   }
-  .menu-toggle svg { width: 24px; height: 24px; }
+  .menu-toggle svg { width: 24px; height: 24px; overflow: visible; }
+
+  /* The two bars cross into a close mark while the menu is open. */
+  .menu-toggle path { transform-box: view-box; transform-origin: 12px 12px; transition: transform var(--t) var(--ease-out); }
+  .site-header.is-open .menu-toggle__top { transform: translateY(4px) rotate(45deg); }
+  .site-header.is-open .menu-toggle__bottom { transform: translateY(-4px) rotate(-45deg); }
   .site-header__actions { margin-left: auto; }
+
+  /* The phone menu is a full sheet under the header: nothing of the page shows through it,
+     and the page behind it does not scroll. */
   .site-nav {
     position: fixed;
-    inset: 64px 0 auto;
+    inset: 64px 0 0;
     z-index: 49;
-    padding: var(--s4) var(--gutter) var(--s6);
+    padding: var(--s3) var(--gutter) calc(var(--s7) + env(safe-area-inset-bottom));
     display: grid;
+    align-content: start;
     gap: 0;
     margin: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     background: #fff;
     color: var(--ink);
-    border-bottom: 1px solid var(--line);
-    box-shadow: var(--shadow-2);
     transform: translateY(-8px);
     opacity: 0;
     visibility: hidden;
     transition: transform var(--t) var(--ease-out), opacity var(--t), visibility 0s linear var(--t);
   }
-  .site-nav a { padding: var(--s4) 0; border-radius: 0; font-size: var(--text-lg); border-bottom: 1px solid var(--line); opacity: 1; }
+  .site-nav a {
+    min-height: 56px;
+    display: flex;
+    align-items: center;
+    padding: 0;
+    border-radius: 0;
+    border-bottom: 1px solid var(--line);
+    font: 600 1.125rem/1.2 var(--font-text);
+    opacity: 1;
+  }
   .site-nav a:hover { background: none; }
+  .site-nav a[aria-current="page"] { color: var(--blue); }
+  .site-nav .site-nav__account {
+    margin-top: var(--s5);
+    display: flex;
+    justify-content: center;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-pill);
+  }
   .site-header.is-open .site-nav { transform: none; opacity: 1; visibility: visible; transition-delay: 0s; }
-  .site-header.is-open { color: var(--ink); background: #fff; }
+  .site-header.is-open { color: var(--ink); background: #fff; border-color: var(--line); }
   .site-header--on-blue.is-open .btn--primary { background: var(--blue); color: #fff; }
+  .site-header--on-blue.is-open .brand b { color: var(--blue); }
+  html:has(.site-header.is-open) { overflow: hidden; }
+}
+
+/* Signed in, the header's action is «Мои устройства»: on a phone it is an icon, so the menu
+   button keeps its place on screen. */
+.site-header.is-signed-in .site-header__actions .btn--primary svg { display: none; }
+
+@media (width <= 480px) {
+  .site-header.is-signed-in .site-header__actions .btn--primary { width: 44px; padding: 0; }
+  .site-header.is-signed-in .site-header__actions .btn--primary svg { display: block; width: 22px; height: 22px; }
+  .site-header.is-signed-in .site-header__label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+
+/* Phones: a section is a screen-sized step, not a desktop band of air. */
+@media (width <= 560px) {
+  :root { --section: 64px; }
+  h2 { font-size: clamp(1.65rem, 1.1rem + 2.6vw, 2rem); }
 }
 
 /* Footer */
@@ -249,8 +295,13 @@ p { text-wrap: pretty; }
 }
 
 @media (width <= 760px) {
-  .site-footer__grid { grid-template-columns: 1fr 1fr; }
+  .site-footer__grid { grid-template-columns: 1fr 1fr; gap: var(--s6) var(--s5); }
   .site-footer__grid > :first-child { grid-column: 1 / -1; }
+
+  /* Every footer link is a finger-sized row, not a 19px line of text. */
+  .site-footer ul { gap: 0; }
+  .site-footer ul a { display: block; padding-block: 11px; line-height: 1.3; }
+  .site-footer h2 { margin-bottom: var(--s1); }
 }
 
 .demo-badge {
