@@ -1,11 +1,11 @@
 {
     "schema_version": 2,
-    "commit": "1a89e6b1d4d5fbc049133ac933e700cb1cd00882",
-    "indexed_at": "2026-11-18T00:00:39Z",
-    "project": "Users-User-Desktop-untitled-folder",
-    "nodes": 13020,
-    "edges": 49019,
-    "original_size": 34275328,
-    "compressed_size": 6687659,
-    "compression_level": 9
+    "commit": "2392b1b74d4925791422ff94e6b527b7d02b43e3",
+    "indexed_at": "2026-11-23T10:12:12Z",
+    "project": "Users-User-Developer-ru-app-store",
+    "nodes": 13156,
+    "edges": 49710,
+    "original_size": 49545216,
+    "compressed_size": 9255181,
+    "compression_level": 3
 }
