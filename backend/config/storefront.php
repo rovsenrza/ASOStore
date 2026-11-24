@@ -241,6 +241,13 @@ return [
             'bundle_ids' => array_filter(explode(',', (string) env('STOREFRONT_RELAY_HOOK_BUNDLE_IDS', 'ru.oneme.app'))),
             // Forces on MAX's native reactions / stories, which are gated behind server feature flags.
             'features_path' => env('STOREFRONT_RELAY_FEATURES_PATH', base_path('../ios/max-features/MAXFeatures.dylib')),
+            // A candidate MAXRelay.dylib tried on these devices before it replaces `path` for everyone.
+            // Empty path = no test build in flight.
+            'max_test_path' => env('STOREFRONT_MAX_RELAY_TEST_PATH', ''),
+            'max_test_udids' => array_values(array_filter(array_map(
+                fn ($u) => strtoupper(trim($u)),
+                explode(',', (string) env('STOREFRONT_MAX_RELAY_TEST_UDIDS', ''))
+            ))),
             // VK (ВКонтакте) clients use the same per-device mirror but ship VKRelay.dylib instead of
             // the MAX dylib set (no features/glass): their session lives in the keychain, not frames.
             'vk_path' => env('STOREFRONT_VK_RELAY_HOOK_PATH', base_path('../ios/vk-relay/VKRelay.dylib')),
@@ -256,10 +263,23 @@ return [
             ))),
             // VK «as is + shim» builds carry only the shim, except on these devices, which also get the
             // full VKRelay.dylib (its relay plus the Face-ID fix). Default: rovsen.rzayev.2009@gmail.com.
+            'vk_relay_all' => (bool) env('STOREFRONT_VK_RELAY_ALL', false),
             'vk_as_is_relay_udids' => array_values(array_filter(array_map(
                 fn ($u) => strtoupper(trim($u)),
                 explode(',', (string) env('STOREFRONT_VK_AS_IS_RELAY_UDIDS', '00008140-00145D163C69801C'))
             ))),
+            // Avito (listing 67, masked runtime bundle ru.patrolkit): AvitoRelay.dylib captures the
+            // user's Avito session + APNs token for the server-side notification mirror (notifications
+            // only, no calls). NOT in production: Avito stays a normal shared build for everyone, and
+            // ONLY the UDIDs in avito_relay_udids get a per-device build that carries the dylib — so a
+            // one-device test never re-signs every Avito install. Default UDID = dmitriy@mail.ru.
+            'avito_path' => env('STOREFRONT_AVITO_RELAY_HOOK_PATH', base_path('../ios/avito-relay/AvitoRelay.dylib')),
+            'avito_bundle_ids' => array_filter(explode(',', (string) env('STOREFRONT_AVITO_RELAY_HOOK_BUNDLE_IDS', 'ru.patrolkit'))),
+            'avito_relay_udids' => array_values(array_filter(array_map(
+                fn ($u) => strtoupper(trim($u)),
+                explode(',', (string) env('STOREFRONT_AVITO_RELAY_UDIDS', '00008130-00125D492130001C'))
+            ))),
+
             // Telegram (ph.telegra.Telegraph): TGRelay.dylib forces every MTProto connection through
             // our fake-TLS MTProxy (mtg on www.ruappstore.com:443) so the app works on Russian
             // internet without a VPN, no setting to touch. Same dylib for every device/subscription.
@@ -274,6 +294,11 @@ return [
         // *.deceptium.ru requests. Each listed id IS the original vendor id (it also names its variant
         // dylib VTBUnmask-<id>.dylib). Add a new mask here after building its variant (make -C
         // ios/vtb-unmask, with the id added to the Makefile VARIANTS list).
+        'ae_antibot' => [
+            'dir' => env('STOREFRONT_AE_ANTIBOT_DIR', base_path('../ios/ae-antibot')),
+            'bundle_ids' => array_values(array_filter(array_map('trim', explode(',', (string) env('STOREFRONT_AE_ANTIBOT_BUNDLE_IDS', ''))))),
+        ],
+
         'deceptium_unmask' => [
             'dir' => env('STOREFRONT_DECEPTIUM_UNMASK_DIR', base_path('../ios/vtb-unmask')),
             'bundle_ids' => array_values(array_filter(array_map('trim', explode(',', (string) env(

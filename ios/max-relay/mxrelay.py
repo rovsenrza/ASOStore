@@ -39,7 +39,9 @@ CHECK_INTERVAL = int(os.environ.get("MXRELAY_CHECK_INTERVAL", "300"))
 REG_IDEMPOTENT_WINDOW = int(os.environ.get("MXRELAY_REG_IDEMPOTENT_WINDOW", "300"))
 # Debounced disk flush: users.json is ~21 MB; rewriting it on every register (under a global lock)
 # was the main thing that made register block past nginx's 15 s read timeout -> 504 -> retry storm.
-FLUSH_INTERVAL = float(os.environ.get("MXRELAY_FLUSH_INTERVAL", "5"))
+# 30 s: each flush serialises ~40 MB (mostly contacts) while holding the GIL; every 5 s stalled
+# the HTTP handlers often enough for nginx to time out /pending and /register.
+FLUSH_INTERVAL = float(os.environ.get("MXRELAY_FLUSH_INTERVAL", "30"))
 _entitlement_cache = {}  # udid -> (active_bool, checked_at, ttl)
 _ent_budget_lock = threading.Lock()
 _ent_budget = []  # timestamps of recent outbound entitlement calls (for the per-minute budget)
@@ -429,6 +431,11 @@ class Mirror(threading.Thread):
         # directly without the NSE and plays sound:default even locked. Avatar is deprioritised.
         # category + top-level mc(=chatId) + msgid match MAX's own push format so tapping the banner
         # opens that dialog (MAX reads aps.category, then userInfo["mc"] as chat id via -longLongValue).
+        # APNs rejects an alert payload over 4 KB (413 PayloadTooLarge) and the message is lost. The
+        # text rides twice (aps.alert.body + top-level "text"), and Cyrillic is 2 bytes a char, so a
+        # long message (~1000+ chars) overflowed. A banner only shows a few lines: clip by bytes.
+        name = _clip(name, 200)
+        text = _clip(text, 1200)
         aps = {"alert": {"title": name, "body": text}, "sound": "default"}
         # No aps.badge here: the app-icon badge is the real unread-CHAT count, owned by the BadgePusher
         # thread (fed by cmd 128/130/19) and pushed separately off this hot path — it must not be a
@@ -445,6 +452,13 @@ class Mirror(threading.Thread):
         if chat_id is not None: data["mc"] = int(chat_id)
         if msgid is not None: data["msgid"] = int(msgid)
         if avatar: data["avatar_url"] = avatar
+        _ka_udid = (self.user or {}).get("udid")
+        if keepalive_for(self.user):
+            queue_pending(_ka_udid, {"id": (int(msgid) if msgid is not None else None),
+                                     "title": name or "MAX", "body": text or "",
+                                     "mc": (int(chat_id) if chat_id is not None else None),
+                                     "category": "Message"})
+            return
         pc, pk = certs_for(bundle)
         self._send(pc, pk, bundle, "alert", token, json.dumps(data, ensure_ascii=False))
 
@@ -454,6 +468,10 @@ class Mirror(threading.Thread):
 
     def _send(self, cert, key, topic, ptype, token, body):
         uid = str(self.user.get("userId"))
+        # No token (never registered, or pruned after Unregistered/BadDeviceToken): APNs can only
+        # answer 400 MissingDeviceToken. Skip; the next register from the hook brings a fresh one.
+        if not token:
+            return
         try:
             if _HAVE_HTTPX:
                 try:
@@ -745,6 +763,51 @@ def reg_worker():
         finally: _reg_q.task_done()
 
 
+# ---- Cert-less background notifications (external / instant-cert users) -------------------------
+# External-signed MAX gets no APNs cert, so push_text cannot deliver. For devices whose UDID is in
+# MXRELAY_KEEPALIVE_UDIDS the client runs a silent-audio keepalive and polls /pending; here we queue
+# the message there INSTEAD of pushing APNs. Gated by env so we dark-launch to one device first.
+KEEPALIVE_UDIDS = set(x.strip() for x in os.environ.get("MXRELAY_KEEPALIVE_UDIDS", "").split(",") if x.strip())
+_pending = {}            # udid -> [ {id,title,body,mc,category}, ... ]
+_pending_lock = threading.Lock()
+_pending_seq = [0]
+
+def _clip(s, max_bytes):
+    # Clip to a UTF-8 byte budget (APNs counts bytes; Cyrillic is 2, emoji 4), on a char boundary.
+    if not isinstance(s, str):
+        return s
+    b = s.encode("utf-8")
+    if len(b) <= max_bytes:
+        return s
+    return b[:max_bytes - 3].decode("utf-8", "ignore").rstrip() + "…"
+
+def keepalive_for(user):
+    # Cert-less background notifier is for EXTERNAL (reseller/instant) MAX only: those bundles
+    # (app.<reseller>.aNNN) have no APNs cert, so a push gets 400 TopicDisallowed. Our-team bundles
+    # (com.ruappstore.*) keep the real APNs path untouched. MXRELAY_KEEPALIVE_UDIDS still force-enables
+    # a specific device for testing.
+    if not isinstance(user, dict):
+        return False
+    udid = user.get("udid")
+    if udid and udid in KEEPALIVE_UDIDS:
+        return True
+    bundle = user.get("bundleId") or ""
+    return bool(bundle) and not bundle.startswith("com.ruappstore")
+
+def queue_pending(udid, note):
+    with _pending_lock:
+        if "id" not in note or note["id"] is None:
+            _pending_seq[0] += 1; note["id"] = _pending_seq[0]
+        q = _pending.setdefault(udid, [])
+        q.append(note)
+        if len(q) > 50:
+            del q[:-50]
+
+def take_pending(udid):
+    with _pending_lock:
+        return _pending.pop(udid, [])
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -755,6 +818,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if body: self.wfile.write(body)
     def do_POST(self):
+        if self.path.rstrip("/") == "/api/v1/mx-relay/pending":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                req = json.loads(self.rfile.read(n)) if n else {}
+            except Exception:
+                self._reply(400); return
+            items = take_pending(str(req.get("udid") or ""))
+            self._reply(200, json.dumps({"notifications": items}, ensure_ascii=False).encode())
+            return
         if self.path.rstrip("/") != "/api/v1/mx-relay/register":
             self._reply(404); return
         try:
@@ -771,7 +843,8 @@ class Handler(BaseHTTPRequestHandler):
             # Backpressure: drop this one. The client re-registers and the work is idempotent, so no
             # state is lost; we just protect the box from an unbounded backlog.
             print(f"[relay] register queue full, dropped {uid}", flush=True)
-        self._reply(200, b'{"ok":true}')
+        _ka = keepalive_for(user)
+        self._reply(200, json.dumps({"ok": True, "keepAlive": _ka}).encode())
 
 
 def supervisor():
@@ -807,6 +880,10 @@ def badge_pusher():
             for u in users:
                 tok = u.get("apnsToken")
                 if not tok or not u.get("badge_ok"):
+                    continue
+                # External (instant/reseller) bundles have no APNs cert here: every badge push is a
+                # guaranteed 400 TopicDisallowed. Skip them instead of hammering APNs.
+                if keepalive_for(u):
                     continue
                 # Count unread chats EXCLUDING muted ones — a muted chat must not bump the badge.
                 muted = {str(x) for x in (u.get("muted") or [])}

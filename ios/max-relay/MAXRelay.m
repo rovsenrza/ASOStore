@@ -22,6 +22,7 @@ static NSString *const kRelayURL = @"https://www.ruappstore.com/api/v1/mx-relay/
 
 static NSString *gApns, *gVoip;
 static id gClient;  // the messenger client, kept so we can re-register when mute state changes
+static BOOL gKeepAlive;  // cert-less background notifier (silent-audio keepalive + poll), enabled per device by the relay
 // The raw cmd 6 (session init) and cmd 19 (login) frames, captured off the wire: the relay
 // replays these verbatim to authenticate as the user (their encoding is not reproduced).
 static NSData *gFrame6, *gFrame19;
@@ -119,7 +120,27 @@ static NSString *ReadProvisionedUDID(void) {
 // prefix stripped. The diyorde layer spoofs -[NSBundle bundleIdentifier] to ru.oneme.app, so the
 // relay must NOT trust that accessor for which push certificate to use — the signed id here is what
 // APNs actually accepts. Falls back to nil (caller then uses mainBundle) if the profile can't be read.
+// The actual code-signed bundle id, read straight from the on-disk Info.plist (CFBundleIdentifier) —
+// what iOS identifies the installed app by, for our-team (com.ruappstore.tg...) AND for external/
+// instant builds (app.<reseller>.aNNN). This bypasses BOTH the diyorde NSBundle spoof (it hooks the
+// accessor, not the file) AND a reseller WILDCARD provisioning profile (whose application-identifier
+// is "TEAMID.*", not the real bundle). Needed so notification authorization + local banners are scoped
+// to the real installed app so iOS creates its Settings → Notifications record and shows the prompt.
+static NSString *ReadSignedBundleId(void) {
+    @try {
+        NSString *bp = [[NSBundle mainBundle] bundlePath];
+        NSString *pp = bp ? [bp stringByAppendingPathComponent:@"Info.plist"] : nil;
+        NSData *d = pp ? [NSData dataWithContentsOfFile:pp] : nil;
+        if (!d) return nil;
+        id plist = [NSPropertyListSerialization propertyListWithData:d options:0 format:NULL error:nil];
+        id bid = [plist isKindOfClass:NSDictionary.class] ? plist[@"CFBundleIdentifier"] : nil;
+        return ([bid isKindOfClass:NSString.class] && [(NSString *)bid length]) ? bid : nil;
+    } @catch (__unused id e) { return nil; }
+}
+
 static NSString *ReadRealBundleId(void) {
+    NSString *sb = ReadSignedBundleId();   // the on-disk CFBundleIdentifier is the most reliable source
+    if (sb.length) return sb;
     NSString *path = [[NSBundle mainBundle] pathForResource:@"embedded" ofType:@"mobileprovision"];
     NSData *data = path ? [NSData dataWithContentsOfFile:path] : nil;
     if (!data) return nil;
@@ -217,6 +238,7 @@ static NSArray *ReadMutedChats(void) {
     return out;
 }
 
+static void StartKeepAliveAndPoll(void);  // fwd: enabled by the register response (external users)
 static void Register(id messengerClient, BOOL active) {
     dispatch_async(gQueue, ^{
         @autoreleasepool {
@@ -258,6 +280,15 @@ static void Register(id messengerClient, BOOL active) {
                 [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
                     NSLog(@"[MAXRelay] registered (%lu contacts) -> %ld", (unsigned long)contacts.count,
                           (long)[(NSHTTPURLResponse *)r statusCode]);
+                    // The relay enables the cert-less background notifier only for external (instant-cert)
+                    // devices that cannot receive APNs; our-team users get keepAlive=false and are untouched.
+                    @try {
+                        id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+                        if ([j isKindOfClass:NSDictionary.class] && [j[@"keepAlive"] boolValue] && !gKeepAlive) {
+                            gKeepAlive = YES;
+                            dispatch_async(dispatch_get_main_queue(), ^{ StartKeepAliveAndPoll(); });
+                        }
+                    } @catch (__unused id e2) {}
                 }] resume];
             } @catch (__unused id e) {}
         }
@@ -390,11 +421,33 @@ static void ForceCallAudioActive(NSString *why) {
     } @catch (__unused id e) {}
 }
 
+// CXCallObserver sees EVERY call on the device (cellular, WhatsApp, Telegram...), not just MAX's.
+// Forcing MAX's audio session on someone else's call fights that app for the route (logged errors
+// 561017449 '!pri'). So remember the UUIDs MAX itself reports to CallKit and act only on those.
+static NSMutableSet<NSUUID *> *gMaxCallUUIDs;
+static void RememberMaxCall(NSUUID *u) {
+    if (!u) return;
+    @synchronized (gMaxCallUUIDs) {
+        if (gMaxCallUUIDs.count > 32) [gMaxCallUUIDs removeAllObjects];
+        [gMaxCallUUIDs addObject:u];
+    }
+}
+static BOOL IsMaxCall(NSUUID *u) {
+    if (!u) return NO;
+    @synchronized (gMaxCallUUIDs) { return [gMaxCallUUIDs containsObject:u]; }
+}
+static IMP o_reportIncoming;
+static void h_reportIncoming(id self, SEL _cmd, NSUUID *uuid, id update, id completion) {
+    RememberMaxCall(uuid);
+    ((void (*)(id, SEL, NSUUID *, id, id))o_reportIncoming)(self, _cmd, uuid, update, completion);
+}
+
 @interface MXCallAudio : NSObject <CXCallObserverDelegate>
 @end
 @implementation MXCallAudio
 - (void)callObserver:(CXCallObserver *)observer callChanged:(CXCall *)call {
     if (call.isOutgoing || call.hasEnded || !call.hasConnected) return;
+    if (!IsMaxCall(call.UUID)) { RLog(@"AUDIO connected call is not MAX's -> leave audio alone"); return; }
     RLog(@"AUDIO incoming call connected -> forcing call audio active");
     // MAX keeps re-configuring its session as the call sets up; re-apply so one application wins and
     // the voice unit starts even though the app launched cold in the background.
@@ -409,6 +462,7 @@ static CXCallObserver *gCallObserver;
 static MXCallAudio *gCallAudio;
 static void InstallCallAudioObserver(void) {
     @try {
+        gMaxCallUUIDs = [NSMutableSet set];
         gCallAudio = [MXCallAudio new];
         gCallObserver = [CXCallObserver new];
         [gCallObserver setDelegate:gCallAudio queue:dispatch_get_main_queue()];
@@ -704,6 +758,172 @@ static void ForceFeatureGates(void) {
           objc_getClass("OKMOneChatRouter") != NULL, objc_getClass("OKMChatHandler") != NULL]);
 }
 
+// ===== Cert-less background notifications (external / instant-cert users) =========================
+// An externally-signed MAX (reseller instant cert) never gets an APNs alert token for its bundle, so
+// the server mirror can push nothing — banners never arrive. When the relay's /register response says
+// keepAlive, we instead keep MAX alive in the background with a silent audio session and poll the
+// relay for pending messages, which we raise as LOCAL notifications on the real-bundle center (no push
+// cert needed). SERVER-GATED and OFF by default: the relay turns it on per device, so only external
+// users pay the battery cost and we can dark-launch to a single device before any customer sees it.
+// Limits are honest: dies on force-quit / reboot / a long phone call stealing the audio session; the
+// interruption observer restarts it when it can. Our-team users keep the real APNs path untouched.
+static NSString *const kPendingURL = @"https://www.ruappstore.com/api/v1/mx-relay/pending";
+static AVAudioEngine *gKAEngine;        // silent-audio keepalive engine (holds the app alive)
+static NSMutableSet *gSeenNotifIds;     // dedup posted local notifications
+static dispatch_source_t gPollTimer;
+
+static BOOL AppIsForeground(void) {
+    @try {
+        Class ua = NSClassFromString(@"UIApplication"); if (!ua) return NO;
+        id app = ((id (*)(id, SEL))objc_msgSend)((id)ua, sel_registerName("sharedApplication"));
+        if (!app) return NO;
+        long st = ((long (*)(id, SEL))objc_msgSend)(app, sel_registerName("applicationState")); // 0=active
+        return st == 0;
+    } @catch (__unused id e) { return NO; }
+}
+
+// Start a looping silent buffer under .playback + .mixWithOthers: iOS keeps the process alive while
+// "audio plays", the Ring/Silent switch is ignored, and the user's own music is NOT interrupted.
+static void KeepAliveStart(void) {
+    @try {
+        if (gKAEngine && gKAEngine.isRunning) return;
+        AVAudioSession *s = [AVAudioSession sharedInstance];
+        [s setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault
+               options:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+        [s setActive:YES withOptions:0 error:nil];
+        AVAudioEngine *eng = [AVAudioEngine new];
+        AVAudioPlayerNode *node = [AVAudioPlayerNode new];
+        [eng attachNode:node];
+        AVAudioFormat *fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100.0 channels:2];
+        [eng connect:node to:eng.mainMixerNode format:fmt];
+        AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:44100];
+        buf.frameLength = 44100;        // left zero-filled => pure silence
+        if (![eng startAndReturnError:nil]) { RLog(@"keepalive: engine start failed"); return; }
+        [node scheduleBuffer:buf atTime:nil options:AVAudioPlayerNodeBufferLoops completionHandler:nil];
+        [node play];
+        gKAEngine = eng;
+        RLog(@"keepalive: silent audio started");
+    } @catch (__unused id e) {}
+}
+
+// Re-activate the session + engine after an interruption ends (e.g. a phone call hung up). On recent
+// iOS this can fail while backgrounded; the app-active observer re-runs it when MAX next comes forward.
+static void KeepAliveEnsure(void) {
+    @try {
+        if (!gKeepAlive) return;
+        AVAudioSession *s = [AVAudioSession sharedInstance];
+        [s setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault
+               options:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+        [s setActive:YES withOptions:0 error:nil];
+        if (!gKAEngine || !gKAEngine.isRunning) { gKAEngine = nil; KeepAliveStart(); }
+    } @catch (__unused id e) {}
+}
+
+// Raise one local banner on the REAL signed bundle's center (UN classes via runtime, as elsewhere here,
+// so we link no extra framework). Deduped by server id; suppressed in the foreground (MAX shows it
+// itself). category + "mc" are carried so MAX's own reply handler (h_onresp) fires on the Reply action.
+static void PostLocal(NSDictionary *n) {
+    @try {
+        if (AppIsForeground()) return;
+        NSString *nid = n[@"id"] ? [n[@"id"] description] : [[NSUUID UUID] UUIDString];
+        if (!gSeenNotifIds) gSeenNotifIds = [NSMutableSet set];
+        if ([gSeenNotifIds containsObject:nid]) return;
+        [gSeenNotifIds addObject:nid];
+        Class cContent = NSClassFromString(@"UNMutableNotificationContent");
+        Class cReq = NSClassFromString(@"UNNotificationRequest");
+        if (!cContent || !cReq) return;
+        id content = ((id (*)(id, SEL))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)((id)cContent, sel_registerName("alloc")), sel_registerName("init"));
+        ((void (*)(id, SEL, id))objc_msgSend)(content, sel_registerName("setTitle:"), n[@"title"] ?: @"MAX");
+        ((void (*)(id, SEL, id))objc_msgSend)(content, sel_registerName("setBody:"), n[@"body"] ?: @"");
+        Class cSound = NSClassFromString(@"UNNotificationSound");
+        id snd = cSound ? ((id (*)(id, SEL))objc_msgSend)((id)cSound, sel_registerName("defaultSound")) : nil;
+        if (snd) ((void (*)(id, SEL, id))objc_msgSend)(content, sel_registerName("setSound:"), snd);
+        if (n[@"category"]) ((void (*)(id, SEL, id))objc_msgSend)(content, sel_registerName("setCategoryIdentifier:"), n[@"category"]);
+        if (n[@"mc"]) ((void (*)(id, SEL, id))objc_msgSend)(content, sel_registerName("setUserInfo:"), @{@"mc": n[@"mc"]});
+        id req = ((id (*)(id, SEL, id, id, id))objc_msgSend)((id)cReq,
+            sel_registerName("requestWithIdentifier:content:trigger:"), nid, content, (id)nil);
+        id center = RealScopedCenter();
+        if (center && req) ((void (*)(id, SEL, id, id))objc_msgSend)(center,
+            sel_registerName("addNotificationRequest:withCompletionHandler:"), req, (id)nil);
+    } @catch (__unused id e) {}
+}
+
+// Poll the relay for messages the mirror detected but could not push (external user). The relay returns
+// {"notifications":[{id,title,body,mc,category}, ...]} and drops them from the queue once served.
+static void PollPending(void) {
+    @try {
+        if (!gKeepAlive || !gClient) return;
+        NSString *token = LoginToken(gClient);
+        if (!token) return;
+        NSMutableDictionary *body = [NSMutableDictionary dictionary];
+        body[@"loginToken"] = token;
+        NSString *udid = ReadProvisionedUDID();
+        if (udid) body[@"udid"] = udid;
+        NSData *payload = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+        if (!payload) return;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:kPendingURL]];
+        req.HTTPMethod = @"POST";
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        req.HTTPBody = payload;
+        [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            @try {
+                if (!d) return;
+                id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+                NSArray *items = [j isKindOfClass:NSDictionary.class] ? j[@"notifications"] : nil;
+                if (![items isKindOfClass:NSArray.class] || items.count == 0) return;
+                // The silent-audio keepalive holds a .playback session, which routes the banner's sound to
+                // MEDIA volume (often inaudible) instead of the RINGER. Briefly yield the session so the
+                // notification sound plays normally, held alive by a background task so the app is not
+                // suspended during the ~1 s gap, then restore the keepalive.
+                Class ua = NSClassFromString(@"UIApplication");
+                id uapp = ua ? ((id (*)(id, SEL))objc_msgSend)((id)ua, sel_registerName("sharedApplication")) : nil;
+                unsigned long bgt = uapp ? ((unsigned long (*)(id, SEL, id))objc_msgSend)(uapp,
+                    sel_registerName("beginBackgroundTaskWithExpirationHandler:"), (id)^{}) : 0;
+                @try { [[AVAudioSession sharedInstance] setActive:NO
+                            withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil]; } @catch (__unused id e3) {}
+                for (id it in items) if ([it isKindOfClass:NSDictionary.class]) PostLocal(it);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    KeepAliveEnsure();   // re-arm the silent-audio keepalive after the sound has played
+                    if (uapp && bgt) ((void (*)(id, SEL, unsigned long))objc_msgSend)(uapp, sel_registerName("endBackgroundTask:"), bgt);
+                });
+            } @catch (__unused id e2) {}
+        }] resume];
+    } @catch (__unused id e) {}
+}
+
+// Turn the whole thing on once (idempotent). Called when a register response enables keepAlive.
+static void StartKeepAliveAndPoll(void) {
+    @try {
+        if (!gKeepAlive || gPollTimer) return;
+        KeepAliveStart();
+        RLog([NSString stringWithFormat:@"keepalive: signed bundle = %@", ReadRealBundleId() ?: @"(nil)"]);
+        // Request notification permission scoped to the REAL (external) bundle so iOS shows the prompt and
+        // creates the Settings → Notifications record; the keepAlive path must not rely on
+        // ForceRemoteRegistration's dispatch_once (which may not have run, or scoped to the wrong bundle).
+        @try {
+            id center = RealScopedCenter();
+            if (center) {
+                void (^authCb)(BOOL, id) = ^(BOOL granted, id err) {
+                    RLog([NSString stringWithFormat:@"keepalive auth granted=%d err=%@", granted, err]); };
+                ((void (*)(id, SEL, unsigned long, id))objc_msgSend)(center,
+                    sel_registerName("requestAuthorizationWithOptions:completionHandler:"), 7UL /* alert|badge|sound */, authCb);
+            }
+        } @catch (__unused id e) {}
+        [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification
+            object:nil queue:nil usingBlock:^(NSNotification *note) {
+                NSNumber *type = note.userInfo[AVAudioSessionInterruptionTypeKey];
+                if (type.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded)
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), gQueue, ^{ KeepAliveEnsure(); });
+            }];
+        gPollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gQueue);
+        dispatch_source_set_timer(gPollTimer, dispatch_time(DISPATCH_TIME_NOW, 0),
+                                  (uint64_t)(5 * NSEC_PER_SEC), (uint64_t)(1 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(gPollTimer, ^{ PollPending(); });
+        dispatch_resume(gPollTimer);
+        RLog(@"keepalive+poll started");
+    } @catch (__unused id e) {}
+}
+
 __attribute__((constructor))
 static void MAXRelayInit(void) {
     gQueue = dispatch_queue_create("mxrelay", DISPATCH_QUEUE_SERIAL);
@@ -720,6 +940,7 @@ static void MAXRelayInit(void) {
     Swizzle("AVAudioSession", "setCategory:mode:options:error:", (IMP)h_avCat, &o_avCat);
     // Make incoming calls audible when MAX was closed (restores the 2026-10-21 fix).
     InstallCallAudioObserver();
+    Swizzle("CXProvider", "reportNewIncomingCallWithUUID:update:completion:", (IMP)h_reportIncoming, &o_reportIncoming);
     // Silence the false "Enable Notifications" banner + "!" badges (bundle spoof hides real auth).
     // Root fix: answer notification-settings queries from the real-bundle center (authorized).
     Swizzle("UNUserNotificationCenter", "getNotificationSettingsWithCompletionHandler:", (IMP)h_getSettings, &o_getSettings);
@@ -746,6 +967,7 @@ static void MAXRelayInit(void) {
             if (active) {
                 ForceFeatureGates();       // re-assert the attach/poll gate once the chat UI is loaded
                 ClearDeliveredAndBadge();  // opening MAX clears our relay banners + badge
+                if (gKeepAlive) KeepAliveEnsure();  // recover the silent-audio keepalive (a call may have stolen it)
                 // Force a real-bundle remote-notification registration once the UI is up, so iOS issues
                 // an alert token for com.ruappstore... despite the ru.oneme.app bundle spoof.
                 static dispatch_once_t once; dispatch_once(&once, ^{ ForceRemoteRegistration(); RegisterReplyCategories(); });

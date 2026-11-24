@@ -23,6 +23,8 @@ class CompatShim
 
     public const VK_RELAY_NAME = 'VKRelay.dylib';
 
+    public const AVITO_RELAY_NAME = 'AvitoRelay.dylib';
+
     public const FEATURES_NAME = 'MAXFeatures.dylib';
 
     public const GLASS_NAME = 'MAXGlass.dylib';
@@ -30,6 +32,8 @@ class CompatShim
     public const TG_RELAY_NAME = 'TGRelay.dylib';
 
     public const VTB_UNMASK_NAME = 'VTBUnmask.dylib';
+
+    public const AE_ANTIBOT_NAME = 'AEAntibot.dylib';
 
     /**
      * Diyorde's generic sideload/integrity/attest bypass set, in load order. An app on the
@@ -104,6 +108,15 @@ class CompatShim
             $dylibs[] = $relay;
         }
 
+        // AvitoRelay: Avito notification mirror hook (notifications only, no calls). Unlike MAX/VK,
+        // Avito stays a SHARED build for everyone; only the test UDID(s) get a per-device build that
+        // carries this dylib (gated by device in avitoRelayDylibFor), so a one-device test never
+        // re-signs every Avito install.
+        $avito = $this->avitoRelayDylibFor($artifact, $deviceUdid);
+        if ($avito !== null) {
+            $dylibs[] = $avito;
+        }
+
         // MAXFeatures: forces on MAX's native-but-server-gated reactions / stories feature flags.
         $features = $this->featuresDylibFor($artifact);
         if ($features !== null) {
@@ -132,6 +145,14 @@ class CompatShim
         $unmask = $this->deceptiumUnmaskDylibFor($artifact);
         if ($unmask !== null) {
             $dylibs[] = $unmask;
+        }
+
+        // AEAntibot: AliExpress RU loops a captcha because its Alibaba Baxia antibot sees a FAILED
+        // App Attest on a re-signed app. This dylib makes DCAppAttestService report App Attest
+        // unsupported, so the antibot stops punishing. Injected for storefront.signing.ae_antibot.
+        $aeAntibot = $this->aeAntibotDylibFor($artifact);
+        if ($aeAntibot !== null) {
+            $dylibs[] = $aeAntibot;
         }
 
         return $dylibs;
@@ -233,6 +254,42 @@ class CompatShim
     }
 
     /**
+     * Whether this app gets AEAntibot (AliExpress RU captcha-loop fix): its vendor bundle id matches
+     * storefront.signing.ae_antibot.bundle_ids.
+     */
+    public function hasAeAntibot(AppArtifact $artifact): bool
+    {
+        $bundle = $artifact->bundle_identifier;
+        if (! is_string($bundle) || $bundle === '') {
+            return false;
+        }
+        foreach ((array) config('storefront.signing.ae_antibot.bundle_ids', []) as $pattern) {
+            if (is_string($pattern) && $pattern !== '' && fnmatch($pattern, $bundle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function aeAntibotDylibFor(AppArtifact $artifact): ?array
+    {
+        if (! $this->hasAeAntibot($artifact)) {
+            return null;
+        }
+        $dir = (string) config('storefront.signing.ae_antibot.dir', base_path('../ios/ae-antibot'));
+        $path = $dir.'/'.self::AE_ANTIBOT_NAME;
+        $bytes = @file_get_contents($path);
+        if ($bytes === false || $bytes === '') {
+            Log::warning('signing.ae_antibot_missing', ['path' => $path]);
+
+            return null;
+        }
+
+        return ['name' => self::AE_ANTIBOT_NAME, 'content' => base64_encode($bytes)];
+    }
+
+    /**
      * Whether this app gets the Telegram proxy hook (TGRelay.dylib): its IPA bundle id matches
      * storefront.signing.relay_hook.tg_bundle_ids (default ph.telegra.Telegraph). Independent of
      * the MAX/VK relay set.
@@ -324,10 +381,23 @@ class CompatShim
      * without a single device UDID — gets the Face-ID-only build. The UDID is normalised the same
      * way UdidHasher does (upper-cased, trimmed) so it matches the stored device value.
      */
+    /** @param  array<int, string>  $udids */
+    private function isListedDevice(?string $deviceUdid, array $udids): bool
+    {
+        if ($deviceUdid === null || $deviceUdid === '') {
+            return false;
+        }
+
+        return in_array(strtoupper(trim($deviceUdid)), array_map(fn ($u) => strtoupper(trim((string) $u)), $udids), true);
+    }
+
     private function isVkFullRelayDevice(?string $deviceUdid): bool
     {
         if ($deviceUdid === null || $deviceUdid === '') {
             return false;
+        }
+        if ((bool) config('storefront.signing.relay_hook.vk_relay_all', false)) {
+            return true;
         }
         $full = (array) config('storefront.signing.relay_hook.vk_full_relay_udids', []);
 
@@ -339,6 +409,20 @@ class CompatShim
     {
         if ($deviceUdid === null || $deviceUdid === '') {
             return false;
+        }
+        if ((bool) config('storefront.signing.relay_hook.vk_relay_all', false)) {
+            return true;
+        }
+        // External/instant devices need the FULL relay (its notification mirror + silent-audio keepalive)
+        // because they get no APNs; our-team devices stay on the Face-ID-only build (they keep APNs).
+        try {
+            $hash = app(\App\Services\Devices\UdidHasher::class)->hash($deviceUdid);
+            $dev = \App\Models\Device::query()->where('udid_hash', $hash)->first();
+            if ($dev !== null && (string) $dev->registration_method === 'INSTANT') {
+                return true;
+            }
+        } catch (\Throwable $e) {
+            // fall through to the UDID list
         }
 
         return in_array(strtoupper(trim($deviceUdid)), (array) config('storefront.signing.relay_hook.vk_as_is_relay_udids', []), true);
@@ -374,9 +458,44 @@ class CompatShim
         } else {
             $name = self::RELAY_NAME;
             $path = (string) config('storefront.signing.relay_hook.path', base_path('../ios/max-relay/'.self::RELAY_NAME));
+            // A new MAX relay build is tried on the configured test devices first; everyone else
+            // keeps the released one. Same injected name, so the runner handles both unchanged.
+            $testPath = (string) config('storefront.signing.relay_hook.max_test_path', '');
+            if ($testPath !== '' && $this->isListedDevice($deviceUdid, (array) config('storefront.signing.relay_hook.max_test_udids', []))) {
+                $path = $testPath;
+            }
         }
 
         return $this->readRelayDylib($name, $path);
+    }
+
+    /**
+     * Whether this device gets the Avito notification-relay hook (AvitoRelay.dylib). Avito is NOT a
+     * global relay-hook app: it stays a shared build for everyone, and only the device UDIDs in
+     * relay_hook.avito_relay_udids get a per-device build that carries the dylib (notifications only,
+     * no calls). Gated here and in SigningService::sharedTeamFor so a test for one device never
+     * re-signs every Avito install.
+     */
+    public function isAvitoRelayHook(AppArtifact $artifact, ?string $deviceUdid): bool
+    {
+        if ($deviceUdid === null || $deviceUdid === '') {
+            return false;
+        }
+        if (! $this->matchesRelayBundles($artifact, (array) config('storefront.signing.relay_hook.avito_bundle_ids', []))) {
+            return false;
+        }
+
+        return in_array(strtoupper(trim($deviceUdid)), (array) config('storefront.signing.relay_hook.avito_relay_udids', []), true);
+    }
+
+    /** @return array{name: string, content: string}|null */
+    private function avitoRelayDylibFor(AppArtifact $artifact, ?string $deviceUdid): ?array
+    {
+        if (! $this->isAvitoRelayHook($artifact, $deviceUdid)) {
+            return null;
+        }
+
+        return $this->readRelayDylib(self::AVITO_RELAY_NAME, (string) config('storefront.signing.relay_hook.avito_path', base_path('../ios/avito-relay/'.self::AVITO_RELAY_NAME)));
     }
 
     /** @return array{name: string, content: string}|null */
@@ -486,12 +605,7 @@ class CompatShim
     public function injectsIntoExtensions(AppArtifact $artifact): bool
     {
         $names = array_column($this->dylibsFor($artifact), 'name');
-        // Dylibs that no-op in an extension (their constructor returns early when the main bundle is an
-        // .appex): the shim, VKRelay, and the MAX hooks (MAXRelay/MAXFeatures/MAXGlass). MAX needs this
-        // so its notification-service NSE gets the App-Group remap (else okm_appGroupContainer is nil and
-        // the NSE crashes on a message push). TG/VTB are NOT guarded, so they keep the app out of here.
-        $extensionSafe = [self::NAME, self::VK_RELAY_NAME, self::RELAY_NAME, self::FEATURES_NAME, self::GLASS_NAME];
-        if (! in_array(self::NAME, $names, true) || array_diff($names, $extensionSafe) !== []) {
+        if (! in_array(self::NAME, $names, true) || array_diff($names, [self::NAME, self::VK_RELAY_NAME]) !== []) {
             return false;
         }
         foreach ($artifact->inspection['nested_bundles'] ?? [] as $nested) {

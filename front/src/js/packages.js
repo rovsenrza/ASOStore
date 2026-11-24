@@ -128,6 +128,10 @@ export function setupPackages(root = document, { api = null, returnTo = '/buy.ht
     if (!registration) {
       showNotice('Выберите, как подключить iPhone', '«Мгновенно» — сразу, но без уведомлений MAX и VK. «Аккаунт разработчика» — до 72 часов, всё работает. Цена одинаковая.');
       registrationField.classList.add('is-invalid');
+      // The choice sits above the button and buyers missed it ("the button does nothing"):
+      // bring it into view and put focus on the first option.
+      registrationField.scrollIntoView({ block: 'center', behavior: reduceMotion() ? 'auto' : 'smooth' });
+      registrationField.querySelector('input[name="registration"]')?.focus({ preventScroll: true });
       return;
     }
     registrationField?.classList.remove('is-invalid');

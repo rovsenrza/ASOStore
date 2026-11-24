@@ -432,3 +432,30 @@ it('ships the full VK relay on an as-is build only for the listed device, the Fa
     @unlink($faceid);
     @unlink($list);
 });
+
+it('ships a candidate MAX relay only to the listed test devices, the released one to everyone else', function () {
+    $released = tempnam(sys_get_temp_dir(), 'mxrel').'.dylib';
+    $candidate = tempnam(sys_get_temp_dir(), 'mxcand').'.dylib';
+    file_put_contents($released, "\xCF\xFA\xED\xFE released");
+    file_put_contents($candidate, "\xCF\xFA\xED\xFE candidate");
+    config([
+        'storefront.signing.relay_hook.bundle_ids' => ['ru.oneme.app'],
+        'storefront.signing.relay_hook.path' => $released,
+        'storefront.signing.relay_hook.max_test_path' => $candidate,
+        'storefront.signing.relay_hook.max_test_udids' => ['00008140-00145D163C69801C'],
+    ]);
+    $relay = fn (?string $udid) => base64_decode(collect(app(CompatShim::class)->dylibsFor(
+        AppArtifact::factory()->make(['bundle_identifier' => 'ru.oneme.app', 'inspection' => []]), $udid
+    ))->firstWhere('name', 'MAXRelay.dylib')['content']);
+
+    expect($relay(null))->toBe("\xCF\xFA\xED\xFE released")
+        ->and($relay('00008130-00125D492130001C'))->toBe("\xCF\xFA\xED\xFE released")
+        ->and($relay('00008140-00145d163c69801c'))->toBe("\xCF\xFA\xED\xFE candidate");
+
+    // No candidate configured: the listed device gets the released build too.
+    config(['storefront.signing.relay_hook.max_test_path' => '']);
+    expect($relay('00008140-00145D163C69801C'))->toBe("\xCF\xFA\xED\xFE released");
+
+    @unlink($released);
+    @unlink($candidate);
+});
