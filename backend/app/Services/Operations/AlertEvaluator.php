@@ -44,12 +44,18 @@ class AlertEvaluator
             $raise("apple-credentials:{$team->apple_team_id}", 'Apple credentials are invalid or disconnected.', ['team' => $team->apple_team_id], 'error');
         }
 
-        // Quota below threshold.
+        // Quota below threshold, across the fleet: one team filling up is normal (new devices go to
+        // the others), so the alert is about the slots left in all active teams together.
+        $fleet = [];
         foreach (AppleTeam::query()->whereIn('status', [AppleTeamStatus::Active->value, AppleTeamStatus::Expiring->value])->get() as $team) {
             foreach ($this->quotas->summary($team) as $quota) {
-                if ($quota['limit'] > 0 && $limits['quota_remaining_ratio'] >= $quota['remaining'] / $quota['limit']) {
-                    $raise("quota-low:{$team->apple_team_id}:{$quota['family']}", 'Device slots are running out.', ['team' => $team->apple_team_id, 'family' => $quota['family'], 'remaining' => $quota['remaining']]);
-                }
+                $fleet[$quota['family']]['limit'] = ($fleet[$quota['family']]['limit'] ?? 0) + $quota['limit'];
+                $fleet[$quota['family']]['remaining'] = ($fleet[$quota['family']]['remaining'] ?? 0) + $quota['remaining'];
+            }
+        }
+        foreach ($fleet as $family => $quota) {
+            if ($quota['limit'] > 0 && $limits['quota_remaining_ratio'] >= $quota['remaining'] / $quota['limit']) {
+                $raise("quota-low:{$family}", 'Device slots are running out.', ['family' => $family, 'remaining' => $quota['remaining'], 'limit' => $quota['limit']]);
             }
         }
 

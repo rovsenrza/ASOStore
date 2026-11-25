@@ -171,9 +171,12 @@ class DeviceRegistrationService
     }
 
     /**
+     * $secondTeam: an operator moving a device onto another team on purpose (devices:move-to-team)
+     * spends the extra slot knowingly, so the one-team guard below is skipped.
+     *
      * @throws AppleRetryableException when Apple is rate-limiting or unavailable; the job retries later.
      */
-    public function register(DeviceRegistration $registration): void
+    public function register(DeviceRegistration $registration, bool $secondTeam = false): void
     {
         $registration->refresh()->load(['team.activeCredential', 'device']);
         $team = $registration->team;
@@ -198,7 +201,7 @@ class DeviceRegistrationService
             ->whereHas('membershipYear', fn ($query) => self::current($query))
             ->with('team')
             ->first();
-        if ($elsewhere !== null) {
+        if ($elsewhere !== null && ! $secondTeam) {
             $this->fail($registration, 'DEVICE_ON_OTHER_TEAM', "The device already holds a slot on team {$elsewhere->team->apple_team_id} this year.");
             Log::channel('alerts')->alert('device_registration.second_team_refused', ['registration' => $registration->id, 'team' => $team->apple_team_id, 'held_on' => $elsewhere->team->apple_team_id]);
 

@@ -60,3 +60,25 @@ it('skips the backup check when the backup alert is disabled', function () {
 
     expect(app(AlertEvaluator::class)->run())->not->toContain('backup');
 });
+
+it('warns about device slots for the whole fleet, not for one full team, and counts Apple\'s own number', function () {
+    $team = connectFakeAppleTeam();
+    $year = $team->currentMembershipYear();
+    $quota = \App\Models\TeamQuota::query()->firstOrCreate(
+        ['apple_team_id' => $team->id, 'membership_year_id' => $year->id, 'device_family' => 'IPHONE'],
+        ['limit_count' => 100],
+    );
+    $quota->forceFill(['limit_count' => 100, 'apple_registered_count' => 97])->save();
+    expect($quota->fresh()->remaining())->toBe(3);
+
+    config(['storefront.alerts.quota_remaining_ratio' => 0.05]);
+    $raised = app(AlertEvaluator::class)->run();
+    expect($raised)->toContain('quota-low:IPHONE');
+
+    // A second team with room: the fleet is fine although the first team is nearly full.
+    $second = \App\Models\AppleTeam::create(['apple_team_id' => 'TEAM000009', 'name' => 'Second', 'status' => \App\Enums\AppleTeamStatus::Active, 'membership_expires_at' => now()->addYear()]);
+    $secondYear = \App\Models\MembershipYear::create(['apple_team_id' => $second->id, 'starts_at' => now()->subDay(), 'ends_at' => now()->addYear()]);
+    \App\Models\TeamQuota::query()->create(['apple_team_id' => $second->id, 'membership_year_id' => $secondYear->id, 'device_family' => 'IPHONE', 'limit_count' => 100]);
+    \Illuminate\Support\Facades\Cache::flush();
+    expect(app(AlertEvaluator::class)->run())->not->toContain('quota-low:IPHONE');
+});

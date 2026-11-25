@@ -267,7 +267,9 @@ class SigningService
                     continue;
                 }
                 $build = $job->subject;
-                if (! $build instanceof SignedBuild || $build->status !== SignedBuildStatus::SigningPending) {
+                // Compared raw: a status written outside the enum (by hand) must cancel this one job,
+                // not throw on the cast and fail every runner's poll.
+                if (! $build instanceof SignedBuild || $build->getRawOriginal('status') !== SignedBuildStatus::SigningPending->value) {
                     $this->states->transition($job, PipelineJobStatus::Cancelled, 'Build is no longer waiting for signing.', Actor::worker($runner->key_id));
 
                     continue;

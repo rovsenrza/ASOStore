@@ -55,7 +55,11 @@ class TeamQuota extends Model
 
     public function remaining(): int
     {
-        return max(0, $this->limit_count - $this->registeredCount() - $this->reservedCount());
+        // Apple's own count (QuotaReconciler) wins when it is higher: a device added in the portal, or
+        // one whose local row is gone, still takes a slot, and Apple refuses the 101st device.
+        $used = max($this->registeredCount(), (int) $this->apple_registered_count);
+
+        return max(0, $this->limit_count - $used - $this->reservedCount());
     }
 
     /**

@@ -2229,3 +2229,17 @@ describe('delta v3: shared core + team patch', function () {
         expect(SignedBuild::count())->toBe(2);
     });
 });
+
+it('cancels a job whose build holds a status outside the enum instead of failing every lease', function () {
+    runnerHeartbeat()->assertOk();
+    $token = $this->customer->createToken('ios')->plainTextToken;
+    $this->withToken($token)->postJson("/api/v1/apps/{$this->catalogApp->public_id}/prepare")->assertStatus(202);
+    forgetGuards();
+    \Illuminate\Support\Facades\DB::table('signed_builds')->update(['status' => 'FAILED_PERMANENT']);
+
+    $response = worker('POST', '/api/worker/v1/leases', '{}');
+
+    expect($response->status())->toBeLessThan(500)
+        ->and(\App\Models\PipelineJob::query()->where('type', \App\Services\Signing\SigningService::RUNNER_JOB_TYPE)->value('status'))
+        ->toBe(\App\Enums\PipelineJobStatus::Cancelled);
+});

@@ -145,3 +145,36 @@ it('never registers a device with a second team in the same membership year', fu
         ->and($this->apple->calls)->toBe([])
         ->and(TeamQuota::where('apple_team_id', $this->second->id)->get()->sum(fn (TeamQuota $quota) => $quota->registeredCount()))->toBe(0);
 });
+
+it('moves a device onto another team on purpose, only once Apple has enabled it there', function () {
+    $held = ($this->enrol)(TEST_UDID);
+    $device = $held->device;
+    $device->forceFill(['registration_method' => 'INSTANT'])->save();
+    $alerts = [];
+    $messenger = Mockery::mock(\App\Services\TelegramStore\Bot\Messenger::class);
+    $messenger->shouldReceive('notifyAdmins')->andReturnUsing(function ($screen) use (&$alerts) {
+        $alerts[] = $screen->text;
+    });
+    $messenger->shouldReceive('notify')->andReturn(true);
+    app()->instance(\App\Services\TelegramStore\Bot\Messenger::class, $messenger);
+
+    $this->apple->onRegister = fn ($udid) => new AppleDevice('APPLE-SECOND', $udid, AppleDeviceStatus::Processing);
+    $this->apple->known = [];
+    $this->artisan('devices:move-to-team', ['action' => 'add', 'device' => $device->id, 'team' => $this->second->id, '--chat' => 555])->assertSuccessful();
+
+    // Still processing at Apple: nothing changes, the device keeps installing where it is.
+    $this->artisan('devices:move-to-team', ['action' => 'run'])->assertSuccessful();
+    expect($device->fresh()->latestRegistration->id)->toBe($held->id)
+        ->and($device->fresh()->registration_method)->toBe('INSTANT')
+        ->and(App\Console\Commands\DeviceTeamMoveCommand::pending())->toHaveCount(1);
+
+    $this->apple->known[TEST_UDID] = new AppleDevice('APPLE-SECOND', TEST_UDID, AppleDeviceStatus::Enabled);
+    $this->artisan('devices:move-to-team', ['action' => 'run'])->assertSuccessful();
+
+    $moved = $device->fresh()->latestRegistration;
+    expect($moved)->apple_team_id->toBe($this->second->id)->status->toBe(Status::Eligible)->apple_device_id->toBe('APPLE-SECOND')
+        ->and($device->fresh()->registration_method)->toBeNull()
+        ->and($held->fresh()->status)->toBe(Status::Eligible)
+        ->and(App\Console\Commands\DeviceTeamMoveCommand::pending())->toBe([])
+        ->and($alerts)->toHaveCount(1);
+});

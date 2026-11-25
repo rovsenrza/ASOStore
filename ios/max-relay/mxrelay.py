@@ -6,7 +6,7 @@
 #    watches for cmd 128 (message) and cmd 137 (call), and sends our own APNs / VoIP pushes
 #    (name + text + avatar / native CallKit) to that user's device.
 # Runs behind nginx (localhost:8800). Push certs live next to this file.
-import os, json, socket, ssl, struct, threading, time, base64, subprocess, binascii
+import os, sys, json, socket, ssl, struct, threading, time, base64, subprocess, binascii
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 D = os.path.dirname(os.path.abspath(__file__))
@@ -145,6 +145,30 @@ def apns_client(cert, key):
             _apns_clients[k] = c
         return c
 
+# Push certificates Apple has revoked (their team is gone): every push with one fails the TLS
+# handshake, then retries over curl, for every message. Remember the cert file (by mtime, so a
+# replaced cert is tried again) and skip it until it changes.
+_revoked_certs = {}  # cert path -> mtime when it was seen revoked
+
+def cert_revoked(cert):
+    m = _revoked_certs.get(cert)
+    if m is None:
+        return False
+    try:
+        if os.path.getmtime(cert) != m:
+            _revoked_certs.pop(cert, None)
+            return False
+    except OSError:
+        pass
+    return True
+
+def mark_cert_revoked(cert):
+    try:
+        _revoked_certs[cert] = os.path.getmtime(cert)
+    except OSError:
+        _revoked_certs[cert] = 0
+    print(f"[push] cert revoked by Apple, skipping it until replaced: {cert}", flush=True)
+
 def drop_apns_client(cert, key):
     with _apns_lock:
         c = _apns_clients.pop((cert, key), None)
@@ -158,6 +182,8 @@ def badge_push(cert, key, bundle, token, n, uid=""):
     device that still receives alerts fine."""
     body = json.dumps({"aps": {"badge": int(n)}})
     headers = {"apns-topic": bundle, "apns-push-type": "alert", "apns-priority": "10"}
+    if cert_revoked(cert):
+        return
     try:
         if _HAVE_HTTPX:
             try:
@@ -166,8 +192,11 @@ def badge_push(cert, key, bundle, token, n, uid=""):
                 if r.status_code != 200:
                     print(f"[badge] {uid} HTTP {r.status_code}", flush=True)
                 return
-            except Exception:
+            except Exception as e:
                 drop_apns_client(cert, key)  # fall through to curl
+                if "CERTIFICATE_REVOKED" in str(e):
+                    mark_cert_revoked(cert)
+                    return
         r = subprocess.run(["curl", "-s", "--http2", "--cert", cert, "--key", key,
                             "-H", f"apns-topic: {bundle}", "-H", "apns-push-type: alert",
                             "-H", "apns-priority: 10", "-d", body, "-w", "\n%{http_code}",
@@ -472,6 +501,8 @@ class Mirror(threading.Thread):
         # answer 400 MissingDeviceToken. Skip; the next register from the hook brings a fresh one.
         if not token:
             return
+        if cert_revoked(cert):
+            return
         try:
             if _HAVE_HTTPX:
                 try:
@@ -484,6 +515,9 @@ class Mirror(threading.Thread):
                     # Connection went away (APNs GOAWAY / idle close): drop the pooled client so the
                     # next push reconnects, and fall back to curl for this one so it is not lost.
                     drop_apns_client(cert, key)
+                    if "CERTIFICATE_REVOKED" in str(e):
+                        mark_cert_revoked(cert)
+                        return
                     print(f"[push] {uid} httpx error, curl fallback: {e}", flush=True)
                     status, payload = self._curl(cert, key, topic, ptype, token, body)
             else:
@@ -788,6 +822,12 @@ def keepalive_for(user):
     # a specific device for testing.
     if not isinstance(user, dict):
         return False
+    # Cert-less by request: Yaqin (and any future app we ship without an APNs cert) sends
+    # certless=true in its register. It runs the silent-audio keepalive + /pending poll and raises
+    # LOCAL notifications itself, so we queue messages to _pending instead of pushing APNs — even
+    # though its signed bundle is com.ruappstore.* like our own teams.
+    if user.get("certless"):
+        return True
     udid = user.get("udid")
     if udid and udid in KEEPALIVE_UDIDS:
         return True
@@ -913,4 +953,10 @@ if __name__ == "__main__":
     print(f"[relay] listening on 127.0.0.1:8800, {len(_mirrors)} mirrors restored", flush=True)
     ThreadingHTTPServer.request_queue_size = 256  # absorb bursts instead of dropping at backlog 5
     ThreadingHTTPServer.daemon_threads = True
-    ThreadingHTTPServer(("127.0.0.1", 8800), Handler).serve_forever()
+    class Server(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            # The hook gave up waiting (app suspended / timed out) before we answered: nothing to do.
+            if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+                return
+            super().handle_error(request, client_address)
+    Server(("127.0.0.1", 8800), Handler).serve_forever()
