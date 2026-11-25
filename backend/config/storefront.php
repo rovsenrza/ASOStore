@@ -279,12 +279,21 @@ return [
                 fn ($u) => strtoupper(trim($u)),
                 explode(',', (string) env('STOREFRONT_AVITO_RELAY_UDIDS', '00008130-00125D492130001C'))
             ))),
+            // Turn the Avito relay on for EVERY external/instant-certificate device (they have no APNs,
+            // so the relay is their only way to get Avito notifications). Off = test UDIDs only.
+            'avito_relay_external' => (bool) env('STOREFRONT_AVITO_RELAY_EXTERNAL', false),
 
             // Telegram (ph.telegra.Telegraph): TGRelay.dylib forces every MTProto connection through
             // our fake-TLS MTProxy (mtg on www.ruappstore.com:443) so the app works on Russian
             // internet without a VPN, no setting to touch. Same dylib for every device/subscription.
             'tg_path' => env('STOREFRONT_TG_RELAY_HOOK_PATH', base_path('../ios/tg-relay/TGRelay.dylib')),
             'tg_bundle_ids' => array_filter(explode(',', (string) env('STOREFRONT_TG_RELAY_HOOK_BUNDLE_IDS', 'ph.telegra.Telegraph'))),
+
+            // Yaqin (MAX white-label, uz.yaqin.app): its own relay hook. Cert-less — the dylib keeps
+            // the app alive in the background and polls /pending, raising local notifications, so no
+            // APNs push certificate is needed. Signed per device like MAX.
+            'yaqin_path' => env('STOREFRONT_YAQIN_RELAY_HOOK_PATH', base_path('../ios/yaqin-relay/YaqinRelay.dylib')),
+            'yaqin_bundle_ids' => array_filter(explode(',', (string) env('STOREFRONT_YAQIN_RELAY_HOOK_BUNDLE_IDS', 'uz.yaqin.app'))),
         ],
 
         // appbankRU "deceptium" masks (ВТБ Онлайн New/Old): the real bank UI is hidden behind an

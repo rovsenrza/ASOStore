@@ -25,6 +25,8 @@ class CompatShim
 
     public const AVITO_RELAY_NAME = 'AvitoRelay.dylib';
 
+    public const YAQIN_RELAY_NAME = 'YaqinRelay.dylib';
+
     public const FEATURES_NAME = 'MAXFeatures.dylib';
 
     public const GLASS_NAME = 'MAXGlass.dylib';
@@ -81,6 +83,15 @@ class CompatShim
                     $dylibs[] = $relay;
                 }
             }
+            // Yaqin (uz.yaqin.app) is published «as is» (only re-signed), so its relay must be added
+            // here too — the non-as-is path below never runs for it. Cert-less, per device, same as
+            // a normal Yaqin sign.
+            if ($this->isYaqinRelayHook($artifact)) {
+                $relay = $this->yaqinRelayDylibFor($artifact);
+                if ($relay !== null) {
+                    $dylibs[] = $relay;
+                }
+            }
 
             return $dylibs;
         }
@@ -115,6 +126,15 @@ class CompatShim
         $avito = $this->avitoRelayDylibFor($artifact, $deviceUdid);
         if ($avito !== null) {
             $dylibs[] = $avito;
+        }
+
+        // YaqinRelay: the MAX white-label «Yaqin» (uz.yaqin.app) gets its own relay hook. It is
+        // cert-less — the dylib keeps the app alive in the background and polls the relay for pending
+        // messages, raising them as local notifications (no APNs push certificate). Separate from the
+        // MAX relay set so the MAX-only glass/features dylibs are never injected into Yaqin.
+        $yaqin = $this->yaqinRelayDylibFor($artifact);
+        if ($yaqin !== null) {
+            $dylibs[] = $yaqin;
         }
 
         // MAXFeatures: forces on MAX's native-but-server-gated reactions / stories feature flags.
@@ -299,6 +319,28 @@ class CompatShim
         return $this->matchesRelayBundles($artifact, (array) config('storefront.signing.relay_hook.tg_bundle_ids', []));
     }
 
+    /**
+     * Whether this app gets the Yaqin notification-relay hook (YaqinRelay.dylib): its IPA bundle id
+     * matches storefront.signing.relay_hook.yaqin_bundle_ids (default uz.yaqin.app). Like MAX it is
+     * signed per device (the relay ties each install to a subscription by the single profile UDID),
+     * but it is cert-less, so it carries only this dylib — none of the MAX-only feature/glass dylibs.
+     */
+    public function isYaqinRelayHook(AppArtifact $artifact): bool
+    {
+        return $this->matchesRelayBundles($artifact, (array) config('storefront.signing.relay_hook.yaqin_bundle_ids', []));
+    }
+
+    /** @return array{name: string, content: string}|null */
+    private function yaqinRelayDylibFor(AppArtifact $artifact): ?array
+    {
+        if (! $this->isYaqinRelayHook($artifact)) {
+            return null;
+        }
+        $path = (string) config('storefront.signing.relay_hook.yaqin_path', base_path('../ios/yaqin-relay/'.self::YAQIN_RELAY_NAME));
+
+        return $this->readRelayDylib(self::YAQIN_RELAY_NAME, $path);
+    }
+
     /** @return array{name: string, content: string}|null */
     private function tgRelayDylibFor(AppArtifact $artifact): ?array
     {
@@ -470,11 +512,13 @@ class CompatShim
     }
 
     /**
-     * Whether this device gets the Avito notification-relay hook (AvitoRelay.dylib). Avito is NOT a
-     * global relay-hook app: it stays a shared build for everyone, and only the device UDIDs in
-     * relay_hook.avito_relay_udids get a per-device build that carries the dylib (notifications only,
-     * no calls). Gated here and in SigningService::sharedTeamFor so a test for one device never
-     * re-signs every Avito install.
+     * Whether this device gets the Avito notification-relay hook (AvitoRelay.dylib, notifications
+     * only, no calls). Avito stays a SHARED build on our Apple teams — those devices keep APNs, so
+     * they need no relay. External (instant-certificate) devices get NO APNs at all, so they get a
+     * per-device build carrying the relay, the same way VK's full relay is gated (isVkAsIsRelayDevice):
+     * the relay keeps Avito alive in the background and mirrors its notifications. The test UDIDs in
+     * relay_hook.avito_relay_udids still get it too (for a device on our teams to try the relay).
+     * Gated here and in SigningService::sharedTeamFor so a device on our teams never re-signs.
      */
     public function isAvitoRelayHook(AppArtifact $artifact, ?string $deviceUdid): bool
     {
@@ -484,8 +528,23 @@ class CompatShim
         if (! $this->matchesRelayBundles($artifact, (array) config('storefront.signing.relay_hook.avito_bundle_ids', []))) {
             return false;
         }
+        if (in_array(strtoupper(trim($deviceUdid)), (array) config('storefront.signing.relay_hook.avito_relay_udids', []), true)) {
+            return true;
+        }
 
-        return in_array(strtoupper(trim($deviceUdid)), (array) config('storefront.signing.relay_hook.avito_relay_udids', []), true);
+        // Every external/instant device, once the feature is turned on (avito_relay_external). They
+        // have no APNs; the relay is their only way to get Avito notifications.
+        if (! (bool) config('storefront.signing.relay_hook.avito_relay_external', false)) {
+            return false;
+        }
+        try {
+            $hash = app(\App\Services\Devices\UdidHasher::class)->hash($deviceUdid);
+            $device = \App\Models\Device::query()->where('udid_hash', $hash)->first();
+
+            return $device !== null && (string) $device->registration_method === 'INSTANT';
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /** @return array{name: string, content: string}|null */
@@ -605,7 +664,11 @@ class CompatShim
     public function injectsIntoExtensions(AppArtifact $artifact): bool
     {
         $names = array_column($this->dylibsFor($artifact), 'name');
-        if (! in_array(self::NAME, $names, true) || array_diff($names, [self::NAME, self::VK_RELAY_NAME]) !== []) {
+        // The shim must reach the extensions so their App-Group lookups are mapped the same way the
+        // main app's are. The relay dylibs (VK/Avito) ride on the main binary only and are harmless
+        // in the set, so they do not disqualify the extension injection.
+        if (! in_array(self::NAME, $names, true)
+            || array_diff($names, [self::NAME, self::VK_RELAY_NAME, self::AVITO_RELAY_NAME]) !== []) {
             return false;
         }
         foreach ($artifact->inspection['nested_bundles'] ?? [] as $nested) {

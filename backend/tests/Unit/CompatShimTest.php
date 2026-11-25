@@ -187,6 +187,46 @@ it('injects TGRelay (and no MAX/VK dylibs) for a Telegram relay-hook app', funct
     @unlink($relay);
 });
 
+it('injects the cert-less Yaqin relay into Yaqin (incl. as-is builds), never the MAX-only dylibs', function () {
+    $yaqin = tempnam(sys_get_temp_dir(), 'yq').'.dylib';
+    $relay = tempnam(sys_get_temp_dir(), 'relay').'.dylib';
+    $features = tempnam(sys_get_temp_dir(), 'feat').'.dylib';
+    $shimList = tempnam(sys_get_temp_dir(), 'asis-shim');
+    file_put_contents($yaqin, "\xCF\xFA\xED\xFE yaqin");
+    file_put_contents($relay, "\xCF\xFA\xED\xFE relay");
+    file_put_contents($features, "\xCF\xFA\xED\xFE feat");
+    // Yaqin ships «as is + shim» in prod, so it hits the early as-is return — the relay must be
+    // added there too, not only on the full re-sign path.
+    $yaqinArtifact = AppArtifact::factory()->make(['bundle_identifier' => 'uz.yaqin.app', 'sha256' => str_repeat('c', 64), 'inspection' => []]);
+    file_put_contents($shimList, $yaqinArtifact->sha256.PHP_EOL);
+    config([
+        'storefront.signing.as_is_shim_file' => $shimList,
+        'storefront.signing.relay_hook.bundle_ids' => ['ru.oneme.app'],
+        'storefront.signing.relay_hook.path' => $relay,
+        'storefront.signing.relay_hook.features_path' => $features,
+        'storefront.signing.relay_hook.yaqin_bundle_ids' => ['uz.yaqin.app'],
+        'storefront.signing.relay_hook.yaqin_path' => $yaqin,
+    ]);
+    $shim = app(CompatShim::class);
+    $names = array_column($shim->dylibsFor($yaqinArtifact), 'name');
+
+    expect($shim->isYaqinRelayHook($yaqinArtifact))->toBeTrue()
+        ->and($shim->asIs($yaqinArtifact))->toBeTrue()
+        ->and($shim->isRelayHook($yaqinArtifact))->toBeFalse()   // not folded into the MAX set
+        ->and($names)->toBe([CompatShim::NAME, 'YaqinRelay.dylib'])  // shim + relay, no MAX dylibs
+        ->and(base64_decode(collect($shim->dylibsFor($yaqinArtifact))->firstWhere('name', 'YaqinRelay.dylib')['content']))->toBe("\xCF\xFA\xED\xFE yaqin");
+
+    // A non-Yaqin as-is + shim build (e.g. MAX bundle) must NOT get the Yaqin dylib.
+    $max = AppArtifact::factory()->make(['bundle_identifier' => 'ru.oneme.app', 'sha256' => str_repeat('d', 64), 'inspection' => []]);
+    file_put_contents($shimList, $yaqinArtifact->sha256.PHP_EOL.$max->sha256.PHP_EOL);
+    expect(array_column($shim->dylibsFor($max), 'name'))->not->toContain('YaqinRelay.dylib');
+
+    @unlink($yaqin);
+    @unlink($relay);
+    @unlink($features);
+    @unlink($shimList);
+});
+
 it('ships a real fat arm64/arm64e TGRelay dylib at the configured default path', function () {
     config(['storefront.signing.relay_hook.tg_bundle_ids' => ['ph.telegra.Telegraph'],
         'storefront.signing.relay_hook.tg_path' => base_path('../ios/tg-relay/TGRelay.dylib')]);
@@ -458,4 +498,62 @@ it('ships a candidate MAX relay only to the listed test devices, the released on
 
     @unlink($released);
     @unlink($candidate);
+});
+
+it('ships the Avito relay to external devices only when the feature is on, and never on our teams', function () {
+    $avitoDylib = tempnam(sys_get_temp_dir(), 'avito').'.dylib';
+    file_put_contents($avitoDylib, "\xCF\xFA\xED\xFE fake avito");
+    config([
+        'storefront.signing.relay_hook.avito_bundle_ids' => ['ru.patrolkit'],
+        'storefront.signing.relay_hook.avito_relay_udids' => [],
+        'storefront.signing.relay_hook.avito_path' => $avitoDylib,
+    ]);
+    $shim = app(CompatShim::class);
+    $artifact = AppArtifact::factory()->make(['bundle_identifier' => 'ru.patrolkit', 'inspection' => []]);
+
+    $instant = \App\Models\Device::factory()->create(['registration_method' => 'INSTANT']);
+    $instant->setUdid('00008130-00125D492130001C');
+    $instant->save();
+    $ours = \App\Models\Device::factory()->create(['registration_method' => null]);
+    $ours->setUdid('00008140-00145D163C69801C');
+    $ours->save();
+
+    // Off: nobody but the test UDIDs (none here).
+    config(['storefront.signing.relay_hook.avito_relay_external' => false]);
+    expect($shim->isAvitoRelayHook($artifact, '00008130-00125D492130001C'))->toBeFalse();
+
+    // On: the external device gets it, a device on our team never does.
+    config(['storefront.signing.relay_hook.avito_relay_external' => true]);
+    expect($shim->isAvitoRelayHook($artifact, '00008130-00125D492130001C'))->toBeTrue()
+        ->and($shim->isAvitoRelayHook($artifact, '00008140-00145D163C69801C'))->toBeFalse()
+        ->and($shim->isAvitoRelayHook($artifact, null))->toBeFalse();
+
+    @unlink($avitoDylib);
+});
+
+it('still injects the shim into extensions of an Avito per-device build that also carries the relay', function () {
+    $avitoDylib = tempnam(sys_get_temp_dir(), 'avito').'.dylib';
+    file_put_contents($avitoDylib, "\xCF\xFA\xED\xFE fake avito");
+    config([
+        'storefront.signing.relay_hook.avito_bundle_ids' => ['ru.patrolkit'],
+        'storefront.signing.relay_hook.avito_relay_udids' => ['00008130-00125D492130001C'],
+        'storefront.signing.relay_hook.avito_path' => $avitoDylib,
+    ]);
+    $shim = app(CompatShim::class);
+    $artifact = AppArtifact::factory()->make([
+        'bundle_identifier' => 'ru.patrolkit',
+        'inspection' => [
+            'entitlements' => ['com.apple.security.application-groups' => ['group.ru.patrolkit']],
+            'nested_bundles' => [[
+                'type' => 'extension', 'bundle_identifier' => 'ru.patrolkit.ext-widget',
+                'entitlements' => ['com.apple.security.application-groups' => ['group.ru.patrolkit']],
+            ]],
+        ],
+    ]);
+
+    $names = array_column($shim->dylibsFor($artifact, '00008130-00125D492130001C'), 'name');
+    expect($names)->toContain(CompatShim::NAME)->toContain(CompatShim::AVITO_RELAY_NAME)
+        ->and($shim->injectsIntoExtensions($artifact))->toBeTrue();
+
+    @unlink($avitoDylib);
 });
