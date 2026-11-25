@@ -120,8 +120,19 @@ static NSURL *rs_containerURL(id self, SEL _cmd, NSString *group) {
     }
     if ([gRealGroups containsObject:group]) return url; // genuinely ours; nil is real
     NSURL *mapped = orig_containerURL(self, _cmd, gPrimaryGroup);
-    RSLog(@"container for %@ -> %@", group, mapped.path);
-    return mapped ?: url;
+    if (mapped != nil) {
+        RSLog(@"container for %@ -> %@", group, mapped.path);
+        return mapped;
+    }
+    // Our primary group has no container either — it was named in the entitlement but never
+    // provisioned at Apple (e.g. the portal step was skipped), so iOS returns nil for it too.
+    // A nil here crashes an extension that force-unwraps the container (the Avito widget's SIGTRAP),
+    // so fall back to a private per-process container: the app and its extensions open, each with
+    // its own folder. Nothing is shared between them until the group is really provisioned, but
+    // nothing crashes.
+    NSURL *local = RSPrivateGroupContainer(group);
+    RSLog(@"container for %@ -> private (primary unprovisioned) %@", group, local.path);
+    return local;
 }
 
 #pragma mark - Shared NSUserDefaults suite
