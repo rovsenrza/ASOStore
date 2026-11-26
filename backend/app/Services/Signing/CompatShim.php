@@ -4,6 +4,7 @@ namespace App\Services\Signing;
 
 use App\Models\AppArtifact;
 use Illuminate\Support\Facades\Log;
+use LogicException;
 
 /**
  * The launch-compatibility shim (ios/compat-shim/RuStoreCompat.dylib) the runner injects
@@ -61,21 +62,15 @@ class CompatShim
 
     /**
      * The dylibs to inject for one artifact, in the runner's lease shape. A clone gets the
-     * original's set minus the push relays (PUSH_RELAY_NAMES); VK's relay-named dylib stays, as the
-     * Face-ID-only variant.
+     * original's set minus the push relays (PUSH_RELAY_NAMES), and always the shim (see cloneDylibsFor);
+     * VK's relay-named dylib stays, as the Face-ID-only variant.
      *
      * @return list<array{name: string, content: string}>
      */
     public function dylibsFor(AppArtifact $artifact, ?string $deviceUdid = null, bool $clone = false): array
     {
         if ($clone) {
-            // A clone gets everything the original gets except the push relays (it has no push).
-            // The device is withheld on purpose: VK then gets its Face-ID-only variant (same name,
-            // no relay/call code), never the full relay, and Avito's per-device relay drops out.
-            return array_values(array_filter(
-                $this->dylibsFor($artifact),
-                fn (array $dylib) => ! in_array($dylib['name'], self::PUSH_RELAY_NAMES, true),
-            ));
+            return $this->cloneDylibsFor($artifact);
         }
         // A build published «as is» is only re-signed: nothing of ours goes into it — except the
         // plain App-Group/keychain shim for the builds listed «as is + shim». Listed on purpose, so
@@ -190,6 +185,32 @@ class CompatShim
         }
 
         return $dylibs;
+    }
+
+    /**
+     * A clone's dylibs: the original's set minus the push relays (it has no push), with the shim always
+     * first. The shim carries the clone's keychain isolation (RuStoreKeychainGroup): without it the clone
+     * would share the original's login, so a clone with no shim is refused, never signed.
+     * The original's set is computed without a device: VK then gets its Face-ID-only variant (same name,
+     * no relay/call code), never the full relay, and Avito's per-device relay drops out.
+     *
+     * @return list<array{name: string, content: string}>
+     */
+    private function cloneDylibsFor(AppArtifact $artifact): array
+    {
+        if ($this->skipped($artifact)) {
+            throw new LogicException("Clones are not supported for {$artifact->bundle_identifier}.");
+        }
+        $content = $this->enabled() ? $this->encoded() : null;
+        if ($content === null) {
+            throw new LogicException("Clones need the compat shim, which is unavailable (clone of {$artifact->bundle_identifier}).");
+        }
+        $others = array_filter(
+            $this->dylibsFor($artifact),
+            fn (array $dylib) => $dylib['name'] !== self::NAME && ! in_array($dylib['name'], self::PUSH_RELAY_NAMES, true),
+        );
+
+        return [['name' => self::NAME, 'content' => $content], ...array_values($others)];
     }
 
     /**
@@ -677,6 +698,13 @@ class CompatShim
      */
     public function injectsIntoExtensions(AppArtifact $artifact, bool $clone = false): bool
     {
+        if ($clone) {
+            // The shim also pins the keychain of the clone's extensions to the clone's group, so it runs
+            // in every extension, whatever else the clone carries (cloneDylibsFor throws without a shim).
+            $this->cloneDylibsFor($artifact);
+
+            return collect($artifact->inspection['nested_bundles'] ?? [])->contains(fn ($nested) => ($nested['type'] ?? null) === 'extension');
+        }
         $names = array_column($this->dylibsFor($artifact, clone: $clone), 'name');
         // The shim must reach the extensions so their App-Group lookups are mapped the same way the
         // main app's are. The listed relay dylibs ride on the main binary only and no-op in an

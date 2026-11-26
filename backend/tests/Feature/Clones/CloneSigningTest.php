@@ -266,8 +266,51 @@ it('gives a clone the original\'s dylibs minus the push relays', function () {
     @unlink($yaqinFile);
     @unlink($avitoFile);
 
+    // No shim, no clone: it would share the original's keychain.
     config(['storefront.signing.compat_shim.enabled' => false]);
-    expect(array_column($shim->dylibsFor($tg, null, true), 'name'))->toBe([]);
+    expect(fn () => $shim->dylibsFor($tg, null, true))->toThrow(LogicException::class, 'compat shim');
+});
+
+it('gives a clone the shim even when the original gets no dylib at all', function () {
+    $shim = app(CompatShim::class);
+    $plain = shimArtifact('com.plain.app', ['aps-environment' => 'production']);
+
+    expect($shim->dylibsFor($plain))->toBe([])
+        ->and(array_column($shim->dylibsFor($plain, null, true), 'name'))->toBe([CompatShim::NAME])
+        ->and(base64_decode($shim->dylibsFor($plain, null, true)[0]['content']))->toBe('SHIM-BYTES');
+});
+
+it('refuses a clone of an app on the shim skip list', function () {
+    config(['storefront.signing.compat_shim.skip_bundle_ids' => ['com.skipped.*']]);
+    $skipped = shimArtifact('com.skipped.app');
+
+    expect(fn () => app(CompatShim::class)->dylibsFor($skipped, null, true))->toThrow(LogicException::class, 'Clones are not supported for com.skipped.app')
+        ->and(fn () => app(CompatShim::class)->injectsIntoExtensions($skipped, true))->toThrow(LogicException::class)
+        // The original is unchanged: no shim, no error.
+        ->and(app(CompatShim::class)->dylibsFor($skipped))->toBe([]);
+});
+
+it('injects the shim into the extensions of every clone that has one', function () {
+    $shim = app(CompatShim::class);
+    $extension = ['type' => 'extension', 'path' => 'Payload/A.app/PlugIns/W.appex', 'bundle_identifier' => 'com.plain.app.w', 'entitlements' => []];
+
+    // No App Group, no shim for the original: the clone's extension still gets it (keychain pin).
+    $withExtension = shimArtifact('com.plain.app', ['aps-environment' => 'production'], [$extension]);
+    $without = shimArtifact('com.plain.app', ['aps-environment' => 'production'], [['type' => 'framework', 'path' => 'Payload/A.app/Frameworks/F.framework']]);
+    expect($shim->injectsIntoExtensions($withExtension))->toBeFalse()
+        ->and($shim->injectsIntoExtensions($withExtension, true))->toBeTrue()
+        ->and($shim->injectsIntoExtensions($without, true))->toBeFalse();
+
+    // Also with other non-relay dylibs on board (MAX features/glass).
+    $files = ['relay' => dylibFile('MAX'), 'features' => dylibFile('FEAT'), 'glass' => dylibFile('GLASS')];
+    config([
+        'storefront.signing.relay_hook.bundle_ids' => ['ru.oneme.app'], 'storefront.signing.relay_hook.path' => $files['relay'],
+        'storefront.signing.relay_hook.features_path' => $files['features'], 'storefront.signing.relay_hook.glass_path' => $files['glass'],
+    ]);
+    $max = shimArtifact('ru.oneme.app', ['keychain-access-groups' => ['x']], [$extension]);
+    expect($shim->injectsIntoExtensions($max))->toBeFalse()
+        ->and($shim->injectsIntoExtensions($max, true))->toBeTrue();
+    array_map('unlink', $files);
 });
 
 it('gives a VK clone the Face-ID-only dylib, never the full relay', function () {
@@ -320,7 +363,9 @@ it('keeps the non-relay fixes in a clone: VTBUnmask, AEAntibot, sideload bypass,
         file_put_contents($dir.'/'.$name, 'BYPASS');
     }
     $bypass = shimArtifact('com.bypass.app');
-    expect(array_column($shim->dylibsFor($bypass, null, true), 'name'))->toBe(CompatShim::SIDELOAD_BYPASS_NAMES);
+    expect(array_column($shim->dylibsFor($bypass), 'name'))->toBe(CompatShim::SIDELOAD_BYPASS_NAMES)
+        // The clone adds the shim (the bypass set's own fixers do not isolate the keychain), first.
+        ->and(array_column($shim->dylibsFor($bypass, null, true), 'name'))->toBe([CompatShim::NAME, ...CompatShim::SIDELOAD_BYPASS_NAMES]);
 
     array_map('unlink', glob($dir.'/*'));
     rmdir($dir);
