@@ -330,6 +330,34 @@ extension SigningTests {
         #expect(plainInfo["RuStoreKeychainGroup"] == nil)
         #expect(!FileManager.default.fileExists(atPath: plainApp.appendingPathComponent("RuStoreIcon60x60@2x.png").path))
     }
+
+    /// A clone's tree is private to its job (the prod disk is nearly full): nothing of it stays in the
+    /// shared cache, while a plain job still leaves its tree there.
+    @Test func aCloneJobLeavesNoTreeInTheSharedCache() throws {
+        let setup = try SigningSetup()
+        defer { setup.remove() }
+        let settings = RunnerCache.Settings(directory: setup.folder.root.appendingPathComponent("cache"))
+        let signer = Signer(cache: settings)
+        func trees() -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: settings.directory.appendingPathComponent("entries").path)) ?? []).filter { $0.hasPrefix("sign-") }
+        }
+
+        var clone = setup.job
+        clone.rebrand = .init(displayName: "Clone", icons: [])
+        let output = try signer.sign(job: clone, identity: setup.identity, source: setup.source, workDirectory: setup.work)
+        #expect(output.report["workspace_cache"] == "miss")
+        #expect(trees().isEmpty)
+
+        var grouped = setup.job
+        grouped.keychainGroup = "TESTTEAM01.com.example.storefront.demo"
+        _ = try signer.sign(job: grouped, identity: setup.identity, source: setup.source,
+                            workDirectory: setup.folder.root.appendingPathComponent("job-group", isDirectory: true).createdDirectory())
+        #expect(trees().isEmpty)
+
+        _ = try signer.sign(job: setup.job, identity: setup.identity, source: setup.source,
+                            workDirectory: setup.folder.root.appendingPathComponent("job-plain", isDirectory: true).createdDirectory())
+        #expect(trees().count == 1)
+    }
 }
 
 private extension URL {

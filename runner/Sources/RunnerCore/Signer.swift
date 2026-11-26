@@ -119,8 +119,10 @@ public struct Signer: Sendable {
         let workspace: RunnerCache.Workspace?
         // A delta build's tree is not kept: it belongs to one team and bundle ID, so a multi-gigabyte app
         // would leave one copy per team in the cache and push out the cached sources, and unpacking it
-        // again is far cheaper than downloading the source again.
-        if let cache, !job.delta.enabled {
+        // again is far cheaper than downloading the source again. A clone's tree is no different: it is only
+        // reusable for a re-sign of that same clone, so it gets a private job folder too (the cache key
+        // above stays as a second guard should that ever change).
+        if let cache, !job.delta.enabled, job.rebrand == nil, job.keychainGroup == nil {
             do {
                 workspace = try RunnerCache.workspace(source: source, job: job, zsign: zsign, injectKey: cacheKey, settings: cache)
             } catch {
@@ -930,6 +932,7 @@ extension SigningJob.Rebrand {
         }
         var seen = Set<String>()
         return try icons.map { icon in
+            // The allowlist already excludes "/" and ".."; the two checks are defence in depth.
             guard Self.iconNames.contains(icon.name), !icon.name.contains("/"), !icon.name.contains(".."), seen.insert(icon.name).inserted else {
                 throw invalid("Refusing icon name \(icon.name)")
             }
