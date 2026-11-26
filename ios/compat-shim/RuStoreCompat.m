@@ -446,6 +446,26 @@ static void RSInstallInertCloudKit(void) {
     RSSwizzle(object_getClass(container), @selector(containerWithIdentifier:), (IMP)rs_containerWithIdentifier, &unusedB);
 }
 
+#pragma mark - Siri without a Siri entitlement
+
+// Apps with Siri intents (VK) ask +[INPreferences siriAuthorizationStatus] while launching.
+// A copy signed under a wildcard App ID holds no com.apple.developer.siri, and Intents then
+// throws "process missing entitlement", which terminates the app. Such calls get "denied".
+static NSInteger rs_siriDenied(id self, SEL _cmd) { return 2; /* INSiriAuthorizationStatusDenied */ }
+
+static void rs_requestSiriDenied(id self, SEL _cmd, void (^handler)(NSInteger)) {
+    if (handler == nil) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ handler(2); });
+}
+
+static void RSInstallDeniedSiri(void) {
+    Class preferences = NSClassFromString(@"INPreferences");
+    if (preferences == Nil) return;
+    static IMP unusedA, unusedB;
+    RSSwizzle(object_getClass(preferences), @selector(siriAuthorizationStatus), (IMP)rs_siriDenied, &unusedA);
+    RSSwizzle(object_getClass(preferences), sel_registerName("requestSiriAuthorization:"), (IMP)rs_requestSiriDenied, &unusedB);
+}
+
 #pragma mark - Roblox forced-upgrade prompt
 
 // Roblox asks its servers whether this client version is still allowed and, when it
@@ -818,6 +838,10 @@ static void RuStoreCompatInit(void) {
         id icloudContainers = RSEntitlement(@"com.apple.developer.icloud-container-identifiers");
         if (icloudServices == nil || ![icloudContainers isKindOfClass:NSArray.class] || [icloudContainers count] == 0) {
             RSInstallInertCloudKit();
+        }
+
+        if (RSEntitlement(@"com.apple.developer.siri") == nil) {
+            RSInstallDeniedSiri();
         }
 
         RSInstallTunnelProviderRemap();
