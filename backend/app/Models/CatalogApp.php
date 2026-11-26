@@ -191,6 +191,22 @@ class CatalogApp extends Model
     }
 
     /**
+     * Apps that received an update, the latest to reach the store first. A listing's first
+     * version is not an update, so a new app shows under "new", not here. Ordered by when the
+     * version was added to the store (created_at), not the vendor's release date: an old release
+     * uploaded today is today's update for our customers.
+     *
+     * @param  Builder<CatalogApp>  $query
+     */
+    public function scopeUpdatedFirst(Builder $query): void
+    {
+        $query->has('versions', '>=', 2)
+            ->withMax('versions', 'created_at')
+            ->orderByDesc('versions_max_created_at')
+            ->orderByDesc('id');
+    }
+
+    /**
      * Adds `downloads`: how many devices received this app, optionally since a moment. Counts
      * every delivered installation, also those an update or a lapsed plan later expired.
      *

@@ -43,11 +43,15 @@ class AppSummaryResource extends JsonResource
             // Banner for hero cards: the first screenshot, when there is one.
             'feature_image_url' => $this->bannerUrl(),
             'age_rating' => $this->age_rating,
+            // When the listing was added to the store (the "new" list's order).
+            'added_at' => $this->created_at?->toIso8601ZuluString(),
             'latest_version' => $this->latestVersion ? [
                 'version' => $this->latestVersion->version,
                 'build_number' => $this->latestVersion->build_number,
                 'min_ios_version' => $this->latestVersion->min_ios_version,
                 'released_at' => $this->latestVersion->released_at?->toIso8601ZuluString(),
+                // When this version reached the store (the "updated 2 days ago" a customer sees).
+                'published_at' => $this->latestVersion->created_at?->toIso8601ZuluString(),
                 'size_bytes' => $this->publishedArtifact?->size_bytes,
             ] : null,
             'install_state' => self::resolver($request)->resolve(

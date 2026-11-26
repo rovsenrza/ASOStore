@@ -121,7 +121,8 @@ it('lists versions newest first', function () {
 
 it('builds the feed from featured, recently updated and category sections', function () {
     $featured = CatalogApp::factory()->featured(1)->create();
-    AppVersion::factory()->for($featured, 'app')->create();
+    // Two versions: the second is an update, so the app is "recently updated".
+    AppVersion::factory()->for($featured, 'app')->count(2)->create();
     CatalogApp::factory()->draft()->featured(2)->create();
 
     $feed = $this->getJson('/api/v1/storefront/feed')->assertOk()->json('data.sections');
@@ -172,8 +173,8 @@ it('ranks by real downloads and splits games from apps', function () {
 it('ranks every list on its own and shows Russian apps as a list', function () {
     $russian = AppCategory::factory()->create(['slug' => 'russkie-prilozheniya', 'title' => 'Русские приложения']);
     $older = CatalogApp::factory()->create(['name' => 'Older', 'created_at' => now()->subDay()]);
-    AppVersion::factory()->for($older, 'app')->create();
-    CatalogApp::factory()->create(['name' => 'Newer']);
+    AppVersion::factory()->for($older, 'app')->count(2)->create();
+    AppVersion::factory()->for(CatalogApp::factory()->create(['name' => 'Newer']), 'app')->create();
     CatalogApp::factory()->create(['name' => 'Bank', 'category_id' => $russian->id, 'created_at' => now()->subDays(2)]);
 
     $sections = collect($this->getJson('/api/v1/storefront/feed')->assertOk()->json('data.sections'))->keyBy('id');
@@ -182,6 +183,27 @@ it('ranks every list on its own and shows Russian apps as a list', function () {
         ->and(collect($sections['new']['apps'])->pluck('name')->all())->toBe(['Newer', 'Older', 'Bank'])
         ->and($sections['russian']['title'])->toBe('Русские приложения')
         ->and(collect($sections['russian']['apps'])->pluck('name')->all())->toBe(['Bank']);
+});
+
+it('lists as updated only apps that received a new version, newest arrival first', function () {
+    $fresh = CatalogApp::factory()->create(['name' => 'Fresh listing']);
+    AppVersion::factory()->for($fresh, 'app')->create(['created_at' => now()]);
+    $old = CatalogApp::factory()->create(['name' => 'Old app', 'created_at' => now()->subDays(40)]);
+    AppVersion::factory()->for($old, 'app')->create(['created_at' => now()->subDays(40), 'released_at' => now()->subDays(40)]);
+    // The vendor dated this release long ago, but it reached the store today.
+    AppVersion::factory()->for($old, 'app')->create(['version' => '2.0', 'created_at' => now()->subHour(), 'released_at' => now()->subDays(20)]);
+    $older = CatalogApp::factory()->create(['name' => 'Older app', 'created_at' => now()->subDays(60)]);
+    AppVersion::factory()->for($older, 'app')->count(2)->sequence(['created_at' => now()->subDays(60)], ['created_at' => now()->subDays(3), 'released_at' => now()->subDays(3)])->create();
+
+    $updated = $this->getJson('/api/v1/apps?sort=updated')->assertOk();
+    expect(collect($updated->json('data'))->pluck('name')->all())->toBe(['Old app', 'Older app'])
+        ->and($updated->json('meta.total') ?? count($updated->json('data')))->toBe(2)
+        ->and($updated->json('data.0.latest_version.version'))->toBe('2.0')
+        ->and($updated->json('data.0.latest_version.published_at'))->not->toBeNull()
+        ->and($updated->json('data.0.added_at'))->not->toBeNull();
+
+    $sections = collect($this->getJson('/api/v1/storefront/feed')->assertOk()->json('data.sections'))->keyBy('id');
+    expect(collect($sections['recently_updated']['apps'])->pluck('name')->all())->toBe(['Old app', 'Older app']);
 });
 
 it('checks the customer\'s access once per list, not once per app', function () {

@@ -61,13 +61,7 @@ class FeedController extends Controller
             ->limit($limit)
             ->get();
 
-        $recentlyUpdated = $this->apps($kind)
-            ->withMax('versions', 'released_at')
-            ->whereHas('versions')
-            ->orderByDesc('versions_max_released_at')
-            ->orderByDesc('created_at')
-            ->limit($limit)
-            ->get();
+        $recentlyUpdated = $this->apps($kind)->updatedFirst()->limit($limit)->get();
 
         $newest = $this->apps($kind)->orderByDesc('created_at')->orderByDesc('id')->limit($limit)->get();
 
