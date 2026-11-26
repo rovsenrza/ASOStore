@@ -1,0 +1,20 @@
+{
+  "data": [
+    {
+      "id": "01jk2b3c4d5e6f7g8h9j0k1m2n",
+      "number": 2,
+      "display_name": "VK Работа",
+      "icon_url": "https://ruappstore.com/storage/clones/01jk2b3c4d5e6f7g8h9j0k1m2n/3f2a9c0d7b1e4a65c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5.png",
+      "install_state": { "status": "ready_to_install", "reason": null, "progress": null, "installation_id": "01jk2c4d5e6f7g8h9j0k1m2n3p" }
+    },
+    {
+      "id": "01jk2b3c4d5e6f7g8h9j0k1m3q",
+      "number": 3,
+      "display_name": "VK 3",
+      "icon_url": null,
+      "install_state": { "status": "get", "reason": null, "progress": null, "installation_id": null }
+    }
+  ],
+  "meta": { "request_id": "01jk2b3c4d5e6f7g8h9j0k1m4r" },
+  "error": null
+}

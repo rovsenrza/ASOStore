@@ -3,6 +3,8 @@
 namespace App\Http\Resources;
 
 use App\Models\CatalogApp;
+use App\Services\Clones\CloneAvailability;
+use App\Services\Devices\CurrentDevice;
 use Illuminate\Http\Request;
 
 /**
@@ -29,6 +31,9 @@ class AppDetailResource extends AppSummaryResource
         $summary['publisher']['website'] = $this->publisher->website;
         $summary['support_url'] = $this->support_url;
         $summary['privacy_url'] = $this->privacy_url;
+
+        // Whether the clone sheet may be offered for the calling device (it is switched on per device while clones are proven).
+        $summary['clones_enabled'] = (bool) config('storefront.clones.enabled') || CloneAvailability::enabledFor(app(CurrentDevice::class)->resolve($request));
 
         return $summary;
     }

@@ -4,6 +4,7 @@
     "status": "READY_TO_INSTALL",
     "status_reason": null,
     "app": { "id": "01m3by6km065c4v6e72eecghqw", "name": "Focus Notes", "icon_url": null },
+    "clone": null,
     "version": "1.0.0",
     "build_number": "42",
     "preparation": { "stage": "DELIVERABLE", "progress": 1.0 },

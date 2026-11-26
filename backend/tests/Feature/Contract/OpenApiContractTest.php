@@ -49,6 +49,8 @@ dataset('examples', [
     'install link' => ['install-link.json', 'InstallLinkResponse'],
     'library' => ['library.json', 'LibraryResponse'],
     'imports' => ['imports-list.json', 'ImportListResponse'],
+    'clones list' => ['clones-list.json', 'CloneListResponse'],
+    'clone created' => ['clone-created.json', 'CloneCreatedResponse'],
 ]);
 
 it('keeps every shared example valid against its schema', function (string $file, string $schema) {

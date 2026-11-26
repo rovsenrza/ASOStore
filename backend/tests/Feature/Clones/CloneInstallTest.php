@@ -22,11 +22,11 @@ use App\Services\Apple\AppleDevice;
 use App\Services\Catalog\InstallStateResolver;
 use App\Services\Devices\CurrentDevice;
 use App\Services\Installations\InstallationService;
-use App\Services\Signing\CompatShim;
 use App\Services\Signing\SigningService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Laravel\Sanctum\Sanctum;
 use Tests\Support\ScriptedApple;
 
 beforeEach(function () {
@@ -141,6 +141,22 @@ it('manifest names the clone and its bundle id', function () {
         ->and($manifest)->not->toContain('<string>VK</string>');
 });
 
+it('manifest shows the clone\'s own icon, or the app\'s while it has none', function () {
+    $this->catalogApp->forceFill(['icon_path' => 'catalog/vk/icon.webp'])->save();
+    $installation = ($this->service)()->prepare($this->user, $this->device, $this->catalogApp, $this->clone);
+    ($this->finish)($installation);
+
+    $link = ($this->service)()->authorize($installation->refresh(), $this->device, '127.0.0.1');
+    expect($this->get($link['manifest_url'])->assertOk()->getContent())->toContain('catalog/vk/icon.webp')->not->toContain('/clones/');
+
+    $this->clone->forceFill(['icon_path' => "clones/{$this->clone->public_id}/".str_repeat('a', 64), 'icon_sha256' => str_repeat('a', 64)])->save();
+    $link = ($this->service)()->authorize($installation->refresh(), $this->device, '127.0.0.1');
+    $manifest = html_entity_decode($this->get($link['manifest_url'])->assertOk()->getContent());
+
+    expect($manifest)->toContain("/clones/{$this->clone->public_id}/".str_repeat('a', 64).'.png')->not->toContain('catalog/vk/icon.webp')
+        ->and($manifest)->toContain('<string>display-image</string>')->toContain('<string>full-size-image</string>');
+});
+
 it('manifest of the original is unchanged', function () {
     $installation = ($this->service)()->prepare($this->user, $this->device, $this->catalogApp);
     ($this->finish)($installation);
@@ -231,6 +247,6 @@ it('keeps clones out of the library, so they never replace the original\'s entry
     $original = ($this->service)()->prepare($this->user, $this->device, $this->catalogApp);
     ($this->service)()->prepare($this->user, $this->device, $this->catalogApp, $this->clone);
 
-    Laravel\Sanctum\Sanctum::actingAs($this->user);
+    Sanctum::actingAs($this->user);
     $this->getJson('/api/v1/library')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $original->public_id);
 });

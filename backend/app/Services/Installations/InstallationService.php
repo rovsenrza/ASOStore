@@ -240,14 +240,14 @@ class InstallationService
                 'kind' => 'software-package',
                 'url' => URL::temporarySignedRoute('api.downloads.installation', now()->addMinutes(self::DOWNLOAD_MINUTES), ['installation' => $installation->public_id]),
             ]];
-            if ($app->iconUrl() !== null) {
-                $assets[] = ['kind' => 'display-image', 'url' => url($app->iconUrl())];
-                $assets[] = ['kind' => 'full-size-image', 'url' => url($app->iconUrl())];
-            }
-
-            // A clone installs under its own ID and name: the build's name (what is inside the IPA)
+            // A clone installs under its own ID, name and icon: the build's name (what is inside the IPA)
             // wins over a rename made after it was signed.
             $clone = $installation->clone;
+            $iconUrl = $clone?->iconUrl() ?? $app->iconUrl();
+            if ($iconUrl !== null) {
+                $assets[] = ['kind' => 'display-image', 'url' => url($iconUrl)];
+                $assets[] = ['kind' => 'full-size-image', 'url' => url($iconUrl)];
+            }
             $build = $installation->signedBuild;
             $title = $clone === null ? $app->name : ($build?->rebrand_name ?? $clone->display_name);
 
@@ -401,6 +401,13 @@ class InstallationService
             'status' => $installation->status->value,
             'status_reason' => $installation->status_reason,
             'app' => ['id' => $installation->app->public_id, 'name' => $installation->app->name, 'icon_url' => $installation->app->iconUrl()],
+            // The per-device copy this installation is for; null for the app itself.
+            'clone' => $installation->clone === null ? null : [
+                'id' => $installation->clone->public_id,
+                'number' => $installation->clone->number,
+                'display_name' => $installation->clone->display_name,
+                'icon_url' => $installation->clone->iconUrl(),
+            ],
             'version' => $installation->artifact->version,
             'build_number' => $installation->artifact->build_number,
             'preparation' => [
@@ -489,7 +496,7 @@ class InstallationService
      * once this device's access has ended, no new install starts on it and no link handed out
      * earlier still yields a manifest or an IPA. Staff keep access for testing.
      */
-    private function assertSubscribed(?User $user, ?Device $device): void
+    public function assertSubscribed(?User $user, ?Device $device): void
     {
         if ($user === null || $device === null) {
             throw new ApiException(ErrorCode::SubscriptionRequired);

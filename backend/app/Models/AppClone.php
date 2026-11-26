@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\HasPublicId;
+use App\Services\Clones\CloneIcons;
 use Database\Factories\AppCloneFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -10,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 /**
  * A per-device copy of a catalog app with its own bundle ID (`<signing id>.c<number>`), name and icon.
@@ -64,6 +66,12 @@ class AppClone extends Model
                 'display_name' => $name,
             ]);
         });
+    }
+
+    /** A URL the app and the install manifest can load (the 180 px icon on the public disk); null while the clone keeps the original's icon. */
+    public function iconUrl(): ?string
+    {
+        return $this->icon_sha256 ? Storage::disk('public')->url(CloneIcons::publicPath($this, $this->icon_sha256)) : null;
     }
 
     /**

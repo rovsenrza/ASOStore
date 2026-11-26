@@ -30,6 +30,7 @@ use App\Http\Controllers\Api\V1\Customer\ActivationController;
 use App\Http\Controllers\Api\V1\Customer\AppController;
 use App\Http\Controllers\Api\V1\Customer\AuthController;
 use App\Http\Controllers\Api\V1\Customer\ClaimController;
+use App\Http\Controllers\Api\V1\Customer\CloneController;
 use App\Http\Controllers\Api\V1\Customer\DeviceController;
 use App\Http\Controllers\Api\V1\Customer\EmailVerificationController;
 use App\Http\Controllers\Api\V1\Customer\EnrollmentController;
@@ -117,6 +118,11 @@ Route::middleware(['auth:sanctum', 'active', 'verified.web'])->group(function ()
 
     // Preparation and installation (IMPLEMENTATION_PLAN §5.6, P6-BE-03)
     Route::post('/apps/{app}/prepare', [InstallationController::class, 'prepare'])->middleware(['throttle:installs', 'idempotent'])->name('api.apps.prepare');
+    Route::get('/apps/{app}/clones', [CloneController::class, 'index'])->name('api.apps.clones.index');
+    Route::post('/apps/{app}/clones', [CloneController::class, 'store'])->middleware(['throttle:installs', 'idempotent'])->name('api.apps.clones.store');
+    Route::patch('/clones/{clone}', [CloneController::class, 'update'])->middleware('throttle:installs')->name('api.clones.update');
+    Route::delete('/clones/{clone}', [CloneController::class, 'destroy'])->name('api.clones.destroy');
+    Route::post('/clones/{clone}/prepare', [CloneController::class, 'prepare'])->middleware(['throttle:installs', 'idempotent'])->name('api.clones.prepare');
     Route::post('/storefront/install', [InstallationController::class, 'installStorefront'])->middleware(['throttle:installs', 'idempotent'])->name('api.storefront.install');
     Route::get('/installations/{installation}', [InstallationController::class, 'show'])->name('api.installations.show');
     Route::post('/installations/{installation}/authorize', [InstallationController::class, 'authorize'])->middleware(['throttle:installs', 'idempotent'])->name('api.installations.authorize');
