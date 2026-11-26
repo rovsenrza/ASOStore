@@ -18,7 +18,7 @@ struct DiagnosticsSection: View {
                     ProgressView()
                 case .loaded(let value):
                     Text("Работает · \(value.version)")
-                        .foregroundStyle(AppPalette.success)
+                        .foregroundStyle(AppPalette.positive)
                 default:
                     Button("Недоступен · повторить") {
                         Task { await load() }

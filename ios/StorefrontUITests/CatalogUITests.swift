@@ -215,7 +215,7 @@ final class CatalogUITests: XCTestCase {
         let account = app.buttons["account-button"]
         XCTAssertTrue(account.waitForExistence(timeout: 10))
         account.tap()
-        XCTAssertTrue(app.staticTexts["Настройки приложения магазина"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Данные и хранилище"].waitForExistence(timeout: 10))
         // The notifications row shows the real permission; the language shortcut is gone
         // (the app is Russian-only, so iOS Settings has no such section for it).
         XCTAssertTrue(app.buttons["notifications-permission"].exists)
