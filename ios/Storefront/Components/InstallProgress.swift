@@ -49,18 +49,18 @@ struct SmoothedProgress<Content: View>: View {
     }
 }
 
-/// A determinate ring in the tint colour.
+/// A determinate ring in the accent colour.
 struct ProgressRing: View {
     let progress: Double
-    var lineWidth: CGFloat = 2.5
+    var lineWidth: CGFloat = 3
 
     var body: some View {
         ZStack {
             Circle()
-                .stroke(.tint.opacity(0.2), lineWidth: lineWidth)
+                .stroke(AppPalette.accent.opacity(0.2), lineWidth: lineWidth)
             Circle()
                 .trim(from: 0, to: progress)
-                .stroke(.tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .stroke(AppPalette.accent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
     }
@@ -81,34 +81,36 @@ struct AnimatedPercent: View, Animatable {
     }
 }
 
-/// The wide progress on the app page: what is happening, how far, and which of the four steps.
+/// The large install button's progress: what is happening, how far, and which of the four steps.
+/// Same minimum height as the button it replaces; no background, no glass, no sheen.
 struct InstallProgressBar: View {
     let progress: Double?
+    /// The app or clone name, for VoiceOver.
+    var subject: String?
 
     var body: some View {
         SmoothedProgress(progress: progress) { shown, stage in
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: AppSpacing.compact) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(stage.title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.rowSubtitle.weight(.semibold))
                         .id(stage)
-                        .transition(.push(from: .bottom).combined(with: .opacity))
+                        .transition(.opacity)
                     Spacer()
                     AnimatedPercent(value: shown)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.rowSubtitle)
                         .foregroundStyle(.secondary)
                 }
-                .clipped()
 
                 track(shown)
 
                 Text("Шаг \(Self.step(stage)) из 4")
-                    .font(.caption)
+                    .font(.meta)
                     .foregroundStyle(.secondary)
             }
             .animation(Motion.state, value: stage)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Подготовка")
+            .accessibilityLabel(subject.map { "Подготовка \($0)" } ?? "Подготовка")
             .accessibilityValue("\(stage.title), \(Int(shown * 100)) %")
         }
     }
@@ -116,14 +118,13 @@ struct InstallProgressBar: View {
     private func track(_ shown: Double) -> some View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
-                Capsule().fill(.tint.opacity(0.16))
+                Capsule().fill(AppPalette.accent.opacity(0.16))
                 Capsule()
-                    .fill(.tint)
-                    .frame(width: max(8, proxy.size.width * shown))
-                    .overlay { Sheen().clipShape(Capsule()) }
+                    .fill(AppPalette.accent)
+                    .frame(width: max(4, proxy.size.width * shown))
             }
         }
-        .frame(height: 7)
+        .frame(height: 4)
     }
 
     /// Profile, signing, checking, done: the steps a customer can make sense of.
@@ -134,24 +135,5 @@ struct InstallProgressBar: View {
         case .verifying, .finishing: 3
         case .ready: 4
         }
-    }
-}
-
-/// A soft highlight sweeping along a filling bar: work is in progress even between reports.
-private struct Sheen: View {
-    @State private var sweep = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        GeometryReader { proxy in
-            LinearGradient(colors: [.clear, .white.opacity(0.45), .clear], startPoint: .leading, endPoint: .trailing)
-                .frame(width: max(40, proxy.size.width * 0.4))
-                .offset(x: sweep ? proxy.size.width : -proxy.size.width * 0.4)
-        }
-        .opacity(reduceMotion ? 0 : 1)
-        .onAppear {
-            withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) { sweep = true }
-        }
-        .allowsHitTesting(false)
     }
 }

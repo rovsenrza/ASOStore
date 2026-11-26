@@ -13,32 +13,30 @@ enum Motion {
     static let select = Animation.spring(response: 0.34, dampingFraction: 0.82)
 }
 
-/// Cards, rows and chips sink slightly under the finger.
+/// Cards (featured, shelf card, category tile) sink slightly under the finger.
 struct PressableStyle: ButtonStyle {
-    var scale = 0.97
+    var scale = 0.98
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1)
-            .opacity(configuration.isPressed ? 0.88 : 1)
+            .opacity(configuration.isPressed ? 0.9 : 1)
+            .animation(Motion.press, value: configuration.isPressed)
+    }
+}
+
+/// Rows that navigate: the content dims, no scale.
+struct RowPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.55 : 1)
             .animation(Motion.press, value: configuration.isPressed)
     }
 }
 
 extension View {
-    /// Rows settle in as they scroll into view, and ease out as they leave.
-    /// Static before iOS 17.
-    @ViewBuilder
+    /// Deprecated no-op: rows no longer animate while scrolling (spec §2.7). Package 6 removes it.
     func scrollReveal() -> some View {
-        if #available(iOS 17, *) {
-            scrollTransition(.animated(Motion.reveal).threshold(.visible(0.1))) { content, phase in
-                content
-                    .opacity(phase.isIdentity ? 1 : 0)
-                    .offset(y: phase == .bottomTrailing ? 18 : 0)
-                    .scaleEffect(phase.isIdentity ? 1 : 0.97, anchor: .top)
-            }
-        } else {
-            self
-        }
+        self
     }
 }

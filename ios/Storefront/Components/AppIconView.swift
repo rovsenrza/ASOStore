@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// The app icon from the catalog, or placeholder artwork while it loads or
-/// when the listing has none.
+/// The app icon from the catalog. It draws its own 0.5 pt `separator` border and continuous
+/// corner radius; call sites add no overlay. While a real icon loads the placeholder is a flat
+/// `fill` (no flash of wrong art); a listing with no icon gets its coloured symbol tile.
 struct AppIconView: View {
     let app: StoreApp
     let size: Double
@@ -13,14 +14,18 @@ struct AppIconView: View {
                 CachedImage(url: url, maxPixel: ImagePixels.icon(size, scale: displayScale)) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
-                    placeholder
+                    AppPalette.fill
                 }
             } else {
                 placeholder
             }
         }
         .frame(width: size, height: size)
-        .clipShape(.rect(cornerRadius: size * 0.22, style: .continuous))
+        .clipShape(AppRadius.shape(AppRadius.icon(size)))
+        .overlay {
+            AppRadius.shape(AppRadius.icon(size))
+                .strokeBorder(AppPalette.separator, lineWidth: 0.5)
+        }
         .accessibilityHidden(true)
     }
 

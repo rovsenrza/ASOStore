@@ -10,48 +10,21 @@ struct SubscriptionExpiryBanner: View {
 
     var body: some View {
         if let notice {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: notice.isExpired ? "exclamationmark.circle.fill" : "clock.badge.exclamationmark")
-                    .font(.title3)
-                    .foregroundStyle(notice.isExpired ? .red : .orange)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(notice.title)
-                            .font(.subheadline.weight(.semibold))
-                        Text(notice.detail)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityElement(children: .combine)
-
-                    Button("Продлить") {
-                        if let url = apiClient.environment.renewURL { openURL(url) }
-                    }
-                    .font(.subheadline.weight(.bold))
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("subscription-renew")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Button {
+            InlineBanner(
+                tone: notice.isExpired ? .critical : .warning,
+                systemImage: notice.isExpired ? "exclamationmark.circle.fill" : "clock.badge.exclamationmark",
+                title: notice.title,
+                message: notice.detail,
+                onDismiss: {
                     withAnimation(Motion.state) { dismissedAt = Date.now.timeIntervalSinceReferenceDate }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.footnote.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Скрыть до завтра")
+            ) {
+                Button("Продлить") {
+                    if let url = apiClient.environment.renewURL { openURL(url) }
+                }
+                .buttonStyle(.capsule(.filled))
+                .accessibilityIdentifier("subscription-renew")
             }
-            .padding(14)
-            .background(AppPalette.card, in: .rect(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(AppPalette.separator.opacity(0.25), lineWidth: 0.5))
             .transition(.opacity)
         }
     }

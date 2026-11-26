@@ -1,41 +1,37 @@
 import SwiftUI
 
-/// A titled list shown as columns of three rows that page sideways, with the
-/// next column peeking in. The title opens the full list.
+/// A titled list shown as columns of three rows that page sideways, with the next column
+/// peeking in (redesign spec §3.3). «Все» opens the full list.
 struct AppRowsSection: View {
     let title: String
     let apps: [StoreApp]
+    var meta: AppRowMeta = .none
     private let rowsPerColumn = 3
 
+    init(title: String, apps: [StoreApp], meta: AppRowMeta = .none) {
+        self.title = title
+        self.apps = apps
+        self.meta = meta
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            NavigationLink(value: AppListRoute(title: title, apps: apps)) {
-                HStack(spacing: 6) {
-                    Text(title)
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .buttonStyle(PressableStyle())
-            .padding(.horizontal, AppSpacing.standard)
-            .accessibilityHint("Показать все")
+        VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+            SectionHeader(title, seeAll: AppListRoute(title: title, apps: apps, meta: meta))
+                .padding(.horizontal, AppSpacing.standard)
 
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 12) {
+                LazyHStack(alignment: .top, spacing: AppSpacing.cozy) {
                     ForEach(columns.indices, id: \.self) { index in
                         VStack(spacing: 0) {
                             ForEach(Array(columns[index].enumerated()), id: \.element.id) { row, app in
-                                StoreAppRow(app: app, source: title)
+                                StoreAppRow(app: app, source: title, meta: meta)
                                 if row < columns[index].count - 1 {
-                                    Divider().padding(.leading, 76)
+                                    RowSeparator()
                                 }
                             }
                         }
-                        .horizontalContainerWidth(margin: AppSpacing.standard) { width in columns.count > 1 ? width - 40 : width }
+                        // The next column's icons peek in.
+                        .horizontalContainerWidth(margin: AppSpacing.standard) { width in columns.count > 1 ? width - 24 : width }
                     }
                 }
                 .scrollTargetLayoutCompat()
@@ -55,6 +51,7 @@ struct AppRowsSection: View {
 struct AppListRoute: Hashable {
     let title: String
     let apps: [StoreApp]
+    var meta: AppRowMeta = .none
 }
 
 struct AppListView: View {
@@ -63,10 +60,11 @@ struct AppListView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                ForEach(route.apps) { app in
-                    StoreAppRow(app: app, source: "all-\(route.title)")
-                        .scrollReveal()
-                    Divider().padding(.leading, 76)
+                ForEach(Array(route.apps.enumerated()), id: \.element.id) { index, app in
+                    StoreAppRow(app: app, source: "all-\(route.title)", meta: route.meta)
+                    if index < route.apps.count - 1 {
+                        RowSeparator()
+                    }
                 }
             }
             .padding(.horizontal, AppSpacing.standard)

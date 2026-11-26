@@ -87,11 +87,9 @@ struct CatalogView: View {
         categories = feed.value.sections.flatMap { $0.categories ?? [] }.map(StoreCategory.init)
     }
 
-    /// «223 приложения»: Russian plural forms.
+    /// «223 приложения»: Russian plural forms. Forwards to `Plural.apps`; package 6 removes it.
     static func count(_ total: Int) -> String {
-        let tens = total % 100, ones = total % 10
-        let word = (11...14).contains(tens) ? "приложений" : ones == 1 ? "приложение" : (2...4).contains(ones) ? "приложения" : "приложений"
-        return "\(total) \(word)"
+        Plural.apps(total)
     }
 }
 

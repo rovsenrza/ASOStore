@@ -1,27 +1,29 @@
 import SwiftUI
 
-/// Placeholder rows shaped like the rows that will replace them, with a light sweeping
-/// across: the list is on its way, and its layout does not jump when it arrives.
+/// Placeholder rows shaped like the rows that will replace them (icon 60, two lines, a 92×32
+/// capsule, row height 76), with a light sweeping across: the list is on its way, and its layout
+/// does not jump when it arrives.
 struct SkeletonRows: View {
     var count = 6
 
     var body: some View {
         VStack(spacing: 0) {
             ForEach(0..<count, id: \.self) { index in
-                HStack(spacing: 14) {
-                    RoundedRectangle(cornerRadius: 62 * 0.22, style: .continuous)
-                        .frame(width: 62, height: 62)
-                    VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: AppSpacing.cozy) {
+                    AppRadius.shape(AppRadius.icon(IconSize.row))
+                        .frame(width: IconSize.row, height: IconSize.row)
+                    VStack(alignment: .leading, spacing: AppSpacing.compact) {
                         Capsule().frame(width: index.isMultiple(of: 2) ? 150 : 120, height: 13)
                         Capsule().frame(width: index.isMultiple(of: 3) ? 90 : 110, height: 11)
                     }
                     Spacer()
-                    Capsule().frame(width: 88, height: 34)
+                    Capsule().frame(width: 92, height: 32)
                 }
-                .frame(minHeight: 78)
-                .foregroundStyle(AppPalette.ctaFill)
+                .padding(.vertical, AppSpacing.compact)
+                .frame(minHeight: 76)
+                .foregroundStyle(AppPalette.fill)
                 if index < count - 1 {
-                    Divider().padding(.leading, 76)
+                    RowSeparator()
                 }
             }
         }
@@ -31,17 +33,17 @@ struct SkeletonRows: View {
     }
 }
 
-/// Главная on its way: a hero card and a shelf.
+/// Главная on its way: a featured card and a shelf.
 struct FeedSkeleton: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 30) {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(AppPalette.ctaFill)
-                .frame(height: HeroCard.height)
+        VStack(alignment: .leading, spacing: AppSpacing.generous) {
+            AppRadius.shape(AppRadius.card)
+                .fill(AppPalette.fill)
+                .frame(height: FeaturedCard.minHeight)
                 .shimmering()
                 .padding(.horizontal, AppSpacing.standard)
-            VStack(alignment: .leading, spacing: 12) {
-                Capsule().fill(AppPalette.ctaFill).frame(width: 180, height: 20).shimmering()
+            VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+                Capsule().fill(AppPalette.fill).frame(width: 180, height: 20).shimmering()
                 SkeletonRows(count: 3)
             }
             .padding(.horizontal, AppSpacing.standard)
@@ -52,7 +54,8 @@ struct FeedSkeleton: View {
 }
 
 extension View {
-    /// A highlight sweeping across the view's shapes (skeletons while content loads).
+    /// A highlight sweeping across the view's shapes (skeletons while content loads). Off under
+    /// Reduce Motion.
     func shimmering() -> some View {
         modifier(Shimmer())
     }
@@ -66,7 +69,7 @@ private struct Shimmer: ViewModifier {
         content
             .overlay {
                 GeometryReader { proxy in
-                    LinearGradient(colors: [.clear, .white.opacity(0.5), .clear], startPoint: .leading, endPoint: .trailing)
+                    LinearGradient(colors: [.clear, .white.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
                         .frame(width: proxy.size.width * 0.5)
                         .offset(x: phase * proxy.size.width * 1.5)
                         .blendMode(.plusLighter)

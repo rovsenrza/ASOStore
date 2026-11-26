@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Renders every LoadState a screen can be in, with retry on each failure
-/// (FULL_PLAN §11). Features supply only the loaded content.
+/// (FULL_PLAN §11). Features supply only the loaded content. Copy and buttons follow redesign
+/// spec §3.7: plain words that say what to do, a filled button for the way forward.
 struct StateContainerView<Value: Sendable, Content: View>: View {
     /// What to show while loading, shaped like the content on its way.
     enum Skeleton {
@@ -33,16 +34,16 @@ struct StateContainerView<Value: Sendable, Content: View>: View {
         case .empty:
             UnavailableView("Здесь пока пусто", systemImage: "tray")
         case .offline:
-            unavailable("Нет подключения", "wifi.slash", "Проверьте интернет и повторите попытку.")
+            unavailable("Нет сети", "wifi.slash", "Проверьте интернет и попробуйте ещё раз.")
         case .unauthorized:
-            unavailable("Нужен вход", "person.crop.circle.badge.exclamationmark", "Войдите в аккаунт, чтобы продолжить.", offersSignIn: true)
+            unavailable("Нужен вход", "person.crop.circle.badge.exclamationmark", "Войдите, чтобы продолжить.", offersSignIn: true)
         case .expired:
             unavailable("Сеанс истёк", "clock.badge.exclamationmark", "Войдите снова, чтобы продолжить.", offersSignIn: true)
         case .failed(let error):
             unavailable(
-                "Что-то пошло не так",
+                "Не получилось загрузить",
                 "exclamationmark.triangle",
-                error.requestID.map { "Повторите попытку позже. Код запроса: \($0)" } ?? "Повторите попытку позже."
+                error.requestID.map { "Попробуйте позже. Код запроса: \($0)" } ?? "Попробуйте позже."
             )
         }
     }
@@ -51,16 +52,16 @@ struct StateContainerView<Value: Sendable, Content: View>: View {
     private func unavailable(_ title: String, _ systemImage: String, _ description: String, offersSignIn: Bool = false) -> some View {
         UnavailableView(title: title, systemImage: systemImage, description: description) {
             if offersSignIn {
-                VStack(spacing: 10) {
+                VStack(spacing: AppSpacing.cozy) {
                     Button("Войти") { router.sheet = .account }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.capsule(.filled))
                         .accessibilityIdentifier("state-sign-in")
                     Button("Повторить", action: retry)
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.capsule(.tinted))
                 }
             } else {
                 Button("Повторить", action: retry)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.capsule(.filled))
             }
         }
     }

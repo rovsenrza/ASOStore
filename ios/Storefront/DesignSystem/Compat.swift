@@ -67,18 +67,9 @@ extension View {
         }
     }
 
-    /// Items off centre shrink back while a shelf scrolls; static before iOS 17.
-    @ViewBuilder
+    /// Deprecated no-op: shelves no longer shrink items off centre (spec §2.7). Package 6 removes it.
     func scrollShrink(_ scale: CGFloat, opacity: Double = 1) -> some View {
-        if #available(iOS 17, *) {
-            scrollTransition(axis: .horizontal) { content, phase in
-                content
-                    .scaleEffect(phase.isIdentity ? 1 : scale)
-                    .opacity(phase.isIdentity ? 1 : opacity)
-            }
-        } else {
-            self
-        }
+        self
     }
 
     /// Zoom from a source element (iOS 18); a plain transition earlier.
@@ -138,22 +129,23 @@ struct UnavailableView<Actions: View>: View {
                 actions()
             }
         } else {
-            VStack(spacing: 12) {
+            VStack(spacing: AppSpacing.cozy) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 44))
+                    .font(.system(size: 48))
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 Text(title)
-                    .font(.title2.bold())
+                    .font(.title3.bold())
                     .multilineTextAlignment(.center)
                 if let description {
                     Text(description)
-                        .font(.callout)
+                        .font(.rowSubtitle)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
                 actions()
             }
-            .padding(.horizontal, 32)
+            .padding(.horizontal, AppSpacing.generous)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }

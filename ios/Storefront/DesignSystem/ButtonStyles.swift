@@ -1,0 +1,79 @@
+import SwiftUI
+
+/// The two looks of every custom button in the app (redesign spec §3.1), one shape (capsule):
+/// **tinted** is `fill` with `accent` text, **filled** is `accentFill` with `onAccent` text.
+/// `.destructive` is `fill` with `negative` text.
+///
+/// Compact: visual height 32, 16 pt side padding, 92 pt minimum width, 44 pt hit height.
+/// Large: full width, 50 pt minimum height.
+struct CapsuleButtonStyle: ButtonStyle {
+    enum Kind { case tinted, filled, destructive }
+    enum Size { case compact, large }
+
+    var kind: Kind = .tinted
+    var size: Size = .compact
+    /// Overrides the label colour (the muted «Ожидание», «Недоступно» states). Used by `InstallButton`.
+    var textColor: Color?
+    /// Opacity of a disabled button. Callers that already mute the label pass 1.
+    var disabledOpacity = 0.45
+
+    func makeBody(configuration: Configuration) -> some View {
+        CapsuleButtonBody(style: self, configuration: configuration)
+    }
+}
+
+private struct CapsuleButtonBody: View {
+    let style: CapsuleButtonStyle
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isEnabled) private var isEnabled
+    @ScaledMetric(relativeTo: .subheadline) private var compactHeight = 32.0
+    @ScaledMetric(relativeTo: .subheadline) private var compactMinWidth = 92.0
+
+    var body: some View {
+        Group {
+            switch style.size {
+            case .compact:
+                configuration.label
+                    .font(.buttonCompact)
+                    .lineLimit(1)
+                    .padding(.horizontal, AppSpacing.standard)
+                    .frame(minWidth: compactMinWidth, minHeight: compactHeight)
+                    .foregroundStyle(foreground)
+                    .background(background, in: Capsule())
+                    // The visual capsule stays 32 pt tall; the touch target is 44 pt.
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            case .large:
+                configuration.label
+                    .font(.buttonLarge)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .foregroundStyle(foreground)
+                    .background(background, in: Capsule())
+                    .contentShape(Capsule())
+            }
+        }
+        .scaleEffect(configuration.isPressed ? 0.96 : 1)
+        .opacity(configuration.isPressed ? 0.8 : (isEnabled ? 1 : style.disabledOpacity))
+        .animation(Motion.press, value: configuration.isPressed)
+    }
+
+    private var background: Color {
+        style.kind == .filled ? AppPalette.accentFill : AppPalette.fill
+    }
+
+    private var foreground: Color {
+        if let color = style.textColor { return color }
+        switch style.kind {
+        case .tinted: return AppPalette.accent
+        case .filled: return AppPalette.onAccent
+        case .destructive: return AppPalette.negative
+        }
+    }
+}
+
+extension ButtonStyle where Self == CapsuleButtonStyle {
+    /// `.buttonStyle(.capsule(.filled))`: the app's one capsule button.
+    static func capsule(_ kind: CapsuleButtonStyle.Kind = .tinted, size: CapsuleButtonStyle.Size = .compact) -> Self {
+        CapsuleButtonStyle(kind: kind, size: size)
+    }
+}

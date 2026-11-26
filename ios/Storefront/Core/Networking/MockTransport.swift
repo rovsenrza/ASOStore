@@ -85,6 +85,10 @@ nonisolated struct MockTransport: HTTPTransport {
         }
 
         var fixture = route ?? "error-not-found"
+        // `-mockLibrary demo`: the library the redesign screenshots need (app IDs from the catalog fixture).
+        if route == "library", Self.usesDemoLibrary() {
+            fixture = "library-demo"
+        }
         // The Games and Apps tabs ask for one kind of feed.
         if route == "storefront-feed",
            let kind = request.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) })?.queryItems?.first(where: { $0.name == "kind" })?.value,
@@ -104,6 +108,12 @@ nonisolated struct MockTransport: HTTPTransport {
             body = Self.endingSubscription(body, inDays: days)
         }
 
+        // `-demoApp tempo`: the requested app's name and state on the detail fixture.
+        if fixture == "app-detail", let id = request.url?.lastPathComponent,
+           let list = bundle.url(forResource: "apps-list", withExtension: "json").flatMap({ try? Data(contentsOf: $0) }) {
+            body = Self.matchingDetail(body, appsList: list, requested: id)
+        }
+
         if fixture == "apps-list", let components = request.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }) {
             body = Self.filterApps(body, query: components.queryItems ?? [])
         }
@@ -118,6 +128,29 @@ nonisolated struct MockTransport: HTTPTransport {
             "error": ["code": code, "message": message, "details": [:]],
         ]
         return (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+    }
+
+    /// Launch argument `-mockLibrary demo`: `GET /library` serves `library-demo.json` (statuses
+    /// for the catalog fixture's apps) instead of `library.json`, which unit tests pin.
+    static func usesDemoLibrary(_ arguments: [String] = ProcessInfo.processInfo.arguments) -> Bool {
+        guard let index = arguments.firstIndex(of: "-mockLibrary"), arguments.indices.contains(index + 1) else { return false }
+        return arguments[index + 1] == "demo"
+    }
+
+    /// The app-detail fixture for `requested` (an ID or slug): when it matches an item of the
+    /// apps-list fixture, that item's `id`, `slug`, `name`, `subtitle` and `install_state`
+    /// replace the fixture's, so `-demoApp tempo` opens Tempo's page in Tempo's state. Any other
+    /// ID gets the fixture unchanged.
+    static func matchingDetail(_ body: Data, appsList: Data, requested: String) -> Data {
+        guard let list = (try? JSONSerialization.jsonObject(with: appsList) as? [String: Any])?["data"] as? [[String: Any]],
+              let item = list.first(where: { $0["id"] as? String == requested || $0["slug"] as? String == requested }),
+              var envelope = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              var detail = envelope["data"] as? [String: Any] else { return body }
+        for key in ["id", "slug", "name", "subtitle", "install_state"] {
+            detail[key] = item[key]
+        }
+        envelope["data"] = detail
+        return (try? JSONSerialization.data(withJSONObject: envelope)) ?? body
     }
 
     /// Launch argument `-mockSubscriptionDaysLeft <n>`: the signed-in user's subscription ends
