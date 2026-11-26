@@ -3,6 +3,7 @@
 namespace App\Services\InstantCerts;
 
 use App\Models\AppArtifact;
+use App\Models\AppClone;
 use App\Models\AppleTeam;
 use App\Models\Certificate;
 use App\Models\Device;
@@ -18,7 +19,7 @@ use App\Services\Signing\SigningUnavailable;
  */
 class ExternalSigning
 {
-    public function profileFor(AppArtifact $artifact, Device $device, AppleTeam $team): SigningProfile
+    public function profileFor(AppArtifact $artifact, Device $device, AppleTeam $team, ?AppClone $clone = null): SigningProfile
     {
         $external = ExternalCertificate::query()
             ->where('apple_team_id', $team->id)
@@ -35,8 +36,8 @@ class ExternalSigning
         }
 
         $bundles = array_merge(
-            [$artifact->signingBundleIdentifier($team)],
-            array_column($artifact->signingExtensions($team), 'bundle_identifier'),
+            [$artifact->signingBundleIdentifier($team, $clone)],
+            array_column($artifact->signingExtensions($team, $clone), 'bundle_identifier'),
         );
         $main = null;
         foreach ($bundles as $bundle) {
