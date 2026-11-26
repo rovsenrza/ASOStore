@@ -32,6 +32,8 @@ struct StoreApp: Identifiable, Hashable {
     var buildNumber: String = ""
     /// When the latest version was released.
     var updatedAt: Date?
+    /// When the listing was added to the store.
+    var addedAt: Date?
     /// Distinct devices that installed the app; nil when the server does not say (or says zero).
     var downloads: Int?
     /// The app's public web page, for sharing.

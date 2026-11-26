@@ -41,6 +41,8 @@ extension StoreApp {
             featureImageURL: summary.featureImageUrl,
             minIOSVersion: summary.latestVersion?.minIosVersion
         )
+        updatedAt = summary.latestVersion?.publishedAt ?? summary.latestVersion?.releasedAt
+        addedAt = summary.addedAt
     }
 
     init(_ detail: AppDetailDTO) {

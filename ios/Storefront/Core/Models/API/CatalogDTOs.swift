@@ -37,6 +37,8 @@ nonisolated struct LatestVersionDTO: Codable, Hashable, Sendable {
     let buildNumber: String
     let minIosVersion: String?
     let releasedAt: Date?
+    /// When this version reached the store (newer servers only).
+    var publishedAt: Date? = nil
     let sizeBytes: Int?
 }
 
@@ -60,6 +62,8 @@ nonisolated struct AppSummaryDTO: Codable, Hashable, Sendable, Identifiable {
     let ageRating: String
     let latestVersion: LatestVersionDTO?
     let installState: InstallStateDTO
+    /// When the listing was added to the store (newer servers only).
+    var addedAt: Date? = nil
 }
 
 nonisolated struct ScreenshotDTO: Codable, Hashable, Sendable {
