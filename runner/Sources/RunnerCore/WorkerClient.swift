@@ -139,6 +139,32 @@ public struct SigningJob: Codable, Sendable {
         enum CodingKeys: String, CodingKey { case path, bundleIdentifier = "bundle_identifier", profile }
     }
 
+    /// Home-screen name and icon of a per-device app clone (`rebrand` in the lease; clone builds only).
+    /// The icons are the PNG files named in `Rebrand.iconNames`, base64; none keeps the app's own icon.
+    public struct Rebrand: Codable, Sendable, Equatable {
+        public struct Icon: Codable, Sendable, Equatable {
+            /// One of `Rebrand.iconNames`.
+            public var name: String
+            /// Base64 PNG.
+            public var content: String
+
+            public init(name: String, content: String) {
+                self.name = name
+                self.content = content
+            }
+        }
+
+        public var displayName: String
+        public var icons: [Icon]
+
+        public init(displayName: String, icons: [Icon] = []) {
+            self.displayName = displayName
+            self.icons = icons
+        }
+
+        enum CodingKeys: String, CodingKey { case displayName = "display_name", icons }
+    }
+
     public var jobID: String
     public var signedBuildID: String
     /// The bundle ID the signed app carries; the IPA is re-identified to it when it differs.
@@ -170,11 +196,20 @@ public struct SigningJob: Codable, Sendable {
     /// explicit App ID cannot match each bundle ID, so the app and its extensions all take the
     /// profile's entitlements (-e) and the per-bundle profile checks are skipped.
     public var singleProfile: Bool = false
+    /// Per-device clone only: the clone's name and icon, applied to the main app before signing.
+    public var rebrand: Rebrand?
+    /// Per-device clone only: `<TEAMID>.<clone bundle ID>`, written as `RuStoreKeychainGroup` into the
+    /// Info.plist of the app and every extension so the shim keeps the clone's keychain separate.
+    public var keychainGroup: String?
     public var source: Source
     public var uploadPath: String
     public var resultPath: String
 
-    public init(jobID: String, signedBuildID: String, bundleIdentifier: String, teamIdentifier: String, certificateSHA1: String, profile: Profile, nested: [Nested] = [], injectDylibs: [InjectDylib] = [], delta: Delta = Delta(), injectIntoExtensions: Bool = false, bootstrapClaim: String? = nil, originalBundleIdentifier: String? = nil, originalTeamIdentifier: String? = nil, source: Source, uploadPath: String, resultPath: String) {
+    /// Whether the shim goes into the extensions too: asked for by the lease, or needed by a keychain group.
+    /// Reads the fields, so it holds when a caller sets one after decoding.
+    var injectsIntoExtensions: Bool { injectIntoExtensions || keychainGroup != nil }
+
+    public init(jobID: String, signedBuildID: String, bundleIdentifier: String, teamIdentifier: String, certificateSHA1: String, profile: Profile, nested: [Nested] = [], injectDylibs: [InjectDylib] = [], delta: Delta = Delta(), injectIntoExtensions: Bool = false, bootstrapClaim: String? = nil, originalBundleIdentifier: String? = nil, originalTeamIdentifier: String? = nil, rebrand: Rebrand? = nil, keychainGroup: String? = nil, source: Source, uploadPath: String, resultPath: String) {
         self.jobID = jobID
         self.signedBuildID = signedBuildID
         self.bundleIdentifier = bundleIdentifier
@@ -184,10 +219,12 @@ public struct SigningJob: Codable, Sendable {
         self.nested = nested
         self.injectDylibs = injectDylibs
         self.delta = delta
-        self.injectIntoExtensions = injectIntoExtensions
+        self.injectIntoExtensions = injectIntoExtensions || keychainGroup != nil
         self.bootstrapClaim = bootstrapClaim
         self.originalBundleIdentifier = originalBundleIdentifier
         self.originalTeamIdentifier = originalTeamIdentifier
+        self.rebrand = rebrand
+        self.keychainGroup = keychainGroup
         self.source = source
         self.uploadPath = uploadPath
         self.resultPath = resultPath
@@ -205,7 +242,10 @@ public struct SigningJob: Codable, Sendable {
         nested = try container.decodeIfPresent([Nested].self, forKey: .nested) ?? []
         injectDylibs = try container.decodeIfPresent([InjectDylib].self, forKey: .injectDylibs) ?? []
         delta = try container.decodeIfPresent(Delta.self, forKey: .delta) ?? Delta()
-        injectIntoExtensions = try container.decodeIfPresent(Bool.self, forKey: .injectIntoExtensions) ?? false
+        rebrand = try container.decodeIfPresent(Rebrand.self, forKey: .rebrand)
+        keychainGroup = try container.decodeIfPresent(String.self, forKey: .keychainGroup)
+        // A keychain group is read by the shim, which must then also sit in the extensions.
+        injectIntoExtensions = (try container.decodeIfPresent(Bool.self, forKey: .injectIntoExtensions) ?? false) || keychainGroup != nil
         bootstrapClaim = try container.decodeIfPresent(String.self, forKey: .bootstrapClaim)
         originalBundleIdentifier = try container.decodeIfPresent(String.self, forKey: .originalBundleIdentifier)
         originalTeamIdentifier = try container.decodeIfPresent(String.self, forKey: .originalTeamIdentifier)
@@ -224,6 +264,7 @@ public struct SigningJob: Codable, Sendable {
         case originalBundleIdentifier = "original_bundle_identifier"
         case originalTeamIdentifier = "original_team_identifier"
         case singleProfile = "single_profile"
+        case rebrand, keychainGroup = "keychain_group"
         case uploadPath = "upload_path", resultPath = "result_path"
     }
 }

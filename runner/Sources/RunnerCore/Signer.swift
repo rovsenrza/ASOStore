@@ -97,6 +97,10 @@ public struct Signer: Sendable {
             throw RunnerError.job(code: "CERTIFICATE_NOT_HELD", message: "Lease wants \(job.certificateSHA1)", retryable: true)
         }
 
+        // A clone's rebrand and keychain group are checked before anything is unpacked.
+        let rebrandIcons = try job.rebrand?.validatedIcons()
+        if let group = job.keychainGroup { try Self.checkKeychainGroup(group) }
+
         // Dylibs the backend asks us to inject (RuStoreCompat). Written once; the key
         // keeps an injected signing tree separate from a plain one and versions the shim.
         let injected = try Self.prepareInjected(job.injectDylibs, workDirectory: workDirectory)
@@ -105,9 +109,12 @@ public struct Signer: Sendable {
         // below on every run, cold or warm, before zsign signs (and seals Info.plist), and
         // removed when the job has none, so a claim never outlives the build it was made for.
         let cacheKey = injected.map(\.key)
-            + (job.injectIntoExtensions && !injected.isEmpty ? ["inject-extensions"] : [])
+            + (job.injectsIntoExtensions && !injected.isEmpty ? ["inject-extensions"] : [])
             + (job.originalBundleIdentifier.map { ["original:" + $0] } ?? [])
             + (job.originalTeamIdentifier.map { ["team:" + $0] } ?? [])
+            // A clone's rebrand and keychain group are written into the tree and sealed by zsign: the tree
+            // is never shared with another rebrand, another group, or a plain build of the same source.
+            + Self.cloneCacheKey(rebrand: job.rebrand, keychainGroup: job.keychainGroup)
 
         let workspace: RunnerCache.Workspace?
         // A delta build's tree is not kept: it belongs to one team and bundle ID, so a multi-gigabyte app
@@ -165,6 +172,13 @@ public struct Signer: Sendable {
         } else {
             try Self.removeInfoValue(forKey: "StorefrontBootstrapClaim", bundle: app)
         }
+        // Per-device clone: name, icon and keychain group go into the tree before zsign seals it.
+        if let rebrand = job.rebrand {
+            try Self.applyRebrand(rebrand, icons: rebrandIcons ?? [], app: app)
+        }
+        if let group = job.keychainGroup {
+            try Self.setKeychainGroup(group, bundles: [app] + job.nested.map { app.appendingPathComponent($0.path, isDirectory: true) })
+        }
 
         let profileData = try Self.decodeProfile(job.profile)
         let profileFile = workDirectory.appendingPathComponent("profile.mobileprovision")
@@ -212,7 +226,7 @@ public struct Signer: Sendable {
                 injection += [dylib.weak ? "-w" : "-l", dylib.file.path]
             }
             // A VPN's packet-tunnel extension needs the App-Group shim in its own process too.
-            if job.injectIntoExtensions, !injected.isEmpty {
+            if job.injectsIntoExtensions, !injected.isEmpty {
                 injection += ["-P"]
             }
         }
@@ -375,7 +389,7 @@ public struct Signer: Sendable {
 
     /// The report keys both paths share.
     static func report(_ job: SigningJob, _ prepared: Prepared, signature: String, zsignSeconds: Double, verificationSeconds: Double, cleanLog: String) -> [String: String] {
-        [
+        var report: [String: String] = [
             "signer": "zsign",
             "codesign": signature,
             "duration_seconds": String(format: "%.1f", Date().timeIntervalSince(prepared.started)),
@@ -390,6 +404,10 @@ public struct Signer: Sendable {
             "bootstrap_embedded": job.bootstrapClaim == nil ? "no" : "yes",
             "team_prefix_rewrites": String(prepared.teamPrefixRewrites),
         ]
+        // Only clone builds carry these, so every other report keeps its keys.
+        if job.rebrand != nil { report["rebranded"] = "yes" }
+        if job.keychainGroup != nil { report["keychain_group"] = "yes" }
+        return report
     }
 
     struct InjectedDylib { let name: String; let file: URL; let weak: Bool; let key: String }
@@ -592,6 +610,97 @@ public struct Signer: Sendable {
         }
         guard info.removeValue(forKey: key) != nil else { return }
         try PropertyListSerialization.data(fromPropertyList: info, format: format, options: 0).write(to: file)
+    }
+
+    // MARK: Per-device clones
+
+    /// The cache-key parts of a clone job: empty for any other job, so their keys do not change.
+    static func cloneCacheKey(rebrand: SigningJob.Rebrand?, keychainGroup: String?) -> [String] {
+        var key: [String] = []
+        if let rebrand {
+            // Icons by name, so their order in the lease does not matter; content by hash.
+            let icons = rebrand.icons.map { "\($0.name)=\(RequestSigner.sha256(Data($0.content.utf8)))" }.sorted()
+            let encoded = (try? JSONEncoder().encode([rebrand.displayName] + icons)) ?? Data()
+            key.append("rebrand:" + RequestSigner.sha256(encoded))
+        }
+        if let keychainGroup { key.append("keychain:" + keychainGroup) }
+        return key
+    }
+
+    /// Gives the main app a clone's home-screen name and icon (the same Info.plist edits as
+    /// scripts/rebrand-ipa.py). Only the app's own Info.plist, its `*.lproj/InfoPlist.strings` and new
+    /// icon files at the app root are touched; extensions and `PlugIns/*.bundle` are not. Without icons
+    /// the app keeps its own.
+    static func applyRebrand(_ rebrand: SigningJob.Rebrand, app: URL) throws {
+        try applyRebrand(rebrand, icons: rebrand.validatedIcons(), app: app)
+    }
+
+    static func applyRebrand(_ rebrand: SigningJob.Rebrand, icons: [(name: String, data: Data)], app: URL) throws {
+        let name = rebrand.displayName
+        let file = app.appendingPathComponent("Info.plist")
+        var format = PropertyListSerialization.PropertyListFormat.xml
+        guard var info = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), options: [], format: &format) as? [String: Any] else {
+            throw RunnerError.job(code: "INFO_PLIST_INVALID", message: "\(app.lastPathComponent)/Info.plist is not a dictionary", retryable: false)
+        }
+        info["CFBundleDisplayName"] = name
+        info["CFBundleName"] = name
+
+        if !icons.isEmpty {
+            // iOS takes the icon from the asset catalog while CFBundleIconName is set, so drop it (with the
+            // alternate icons, which live only in the catalog) and point the icon keys at the new files.
+            let iphone = SigningJob.Rebrand.iphoneIconFiles
+            for (key, files) in [("CFBundleIcons", iphone), ("CFBundleIcons~ipad", SigningJob.Rebrand.ipadIconFiles)] {
+                var group = info[key] as? [String: Any] ?? [:]
+                group.removeValue(forKey: "CFBundleAlternateIcons")
+                group["CFBundlePrimaryIcon"] = ["CFBundleIconFiles": files]
+                info[key] = group
+            }
+            info.removeValue(forKey: "CFBundleIconName")
+            info.removeValue(forKey: "CFBundleIconFile")
+            info["CFBundleIconFiles"] = iphone
+        }
+
+        // Every localized name that would override the new one.
+        var localized: [(URL, [String: Any], PropertyListSerialization.PropertyListFormat)] = []
+        let folders = try FileManager.default.contentsOfDirectory(atPath: app.path).filter { $0.hasSuffix(".lproj") }.sorted()
+        for folder in folders {
+            let strings = app.appendingPathComponent(folder).appendingPathComponent("InfoPlist.strings")
+            guard FileManager.default.fileExists(atPath: strings.path) else { continue }
+            var stringsFormat = PropertyListSerialization.PropertyListFormat.binary
+            guard var values = (try? PropertyListSerialization.propertyList(from: Data(contentsOf: strings), options: [], format: &stringsFormat)) as? [String: Any] else {
+                throw RunnerError.job(code: "INFO_PLIST_INVALID", message: "\(folder)/InfoPlist.strings cannot be read", retryable: false)
+            }
+            guard values["CFBundleDisplayName"] != nil || values["CFBundleName"] != nil else { continue }
+            values["CFBundleDisplayName"] = name
+            if values["CFBundleName"] != nil { values["CFBundleName"] = name }
+            // A text .strings file cannot be written back as text; a binary one is read by iOS the same.
+            localized.append((strings, values, stringsFormat == .openStep ? .binary : stringsFormat))
+        }
+
+        // Everything is valid: write.
+        try PropertyListSerialization.data(fromPropertyList: info, format: format, options: 0).write(to: file)
+        for (strings, values, stringsFormat) in localized {
+            try PropertyListSerialization.data(fromPropertyList: values, format: stringsFormat, options: 0).write(to: strings)
+        }
+        for icon in icons {
+            try icon.data.write(to: app.appendingPathComponent(icon.name), options: .atomic)
+        }
+    }
+
+    /// `<TEAMID>.<bundle ID>`: ten team characters, then a dotted bundle ID.
+    static func checkKeychainGroup(_ group: String) throws {
+        guard group.range(of: #"^[A-Z0-9]{10}\.[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\z"#, options: .regularExpression) != nil else {
+            throw RunnerError.job(code: "INFO_PLIST_INVALID", message: "Refusing keychain group \(group)", retryable: false)
+        }
+    }
+
+    /// Writes `RuStoreKeychainGroup` into each bundle's Info.plist (the app and every `.appex`), which the
+    /// RuStoreCompat shim reads to keep a clone's keychain apart from the original's.
+    static func setKeychainGroup(_ group: String, bundles: [URL]) throws {
+        try checkKeychainGroup(group)
+        for bundle in bundles {
+            try setInfoValue(group, forKey: "RuStoreKeychainGroup", bundle: bundle)
+        }
     }
 
     static let faceIDUsageDescription = "Face ID используется для быстрого и безопасного входа."
@@ -801,5 +910,33 @@ public struct Signer: Sendable {
         let lines = plain.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let failures = lines.filter { $0.localizedCaseInsensitiveContains("fail") || $0.localizedCaseInsensitiveContains("error") || $0.localizedCaseInsensitiveContains("unknown") || $0.localizedCaseInsensitiveContains("can't") }
         return (failures.isEmpty ? Array(lines.suffix(3)) : failures).joined(separator: " | ")
+    }
+}
+
+extension SigningJob.Rebrand {
+    /// The icon files a clone may carry (RuStoreIcon + size suffix: iPhone 60pt @2x/@3x, iPad 76pt and
+    /// iPad Pro 83.5pt @2x), as scripts/rebrand-ipa.py names them.
+    static let iconNames: Set<String> = ["RuStoreIcon60x60@2x.png", "RuStoreIcon60x60@3x.png", "RuStoreIcon76x76@2x~ipad.png", "RuStoreIcon83.5x83.5@2x~ipad.png"]
+    static let iphoneIconFiles = ["RuStoreIcon60x60"]
+    static let ipadIconFiles = ["RuStoreIcon60x60", "RuStoreIcon76x76", "RuStoreIcon83.5x83.5"]
+
+    /// The decoded icons, or a non-retryable REBRAND_INVALID: a bad name or icon is a backend bug that
+    /// another attempt will not fix. Only the four known names are accepted, each once.
+    func validatedIcons() throws -> [(name: String, data: Data)] {
+        func invalid(_ message: String) -> RunnerError { .job(code: "REBRAND_INVALID", message: message, retryable: false) }
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, displayName.utf8.count <= 256, !displayName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            throw invalid("Refusing display name")
+        }
+        var seen = Set<String>()
+        return try icons.map { icon in
+            guard Self.iconNames.contains(icon.name), !icon.name.contains("/"), !icon.name.contains(".."), seen.insert(icon.name).inserted else {
+                throw invalid("Refusing icon name \(icon.name)")
+            }
+            guard let data = Data(base64Encoded: icon.content), !data.isEmpty, data.count <= 4 * 1024 * 1024 else {
+                throw invalid("Icon \(icon.name) is not valid base64")
+            }
+            return (icon.name, data)
+        }
     }
 }
