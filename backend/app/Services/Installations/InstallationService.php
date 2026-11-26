@@ -10,6 +10,7 @@ use App\Enums\InstallationStatus;
 use App\Enums\SignedBuildStatus;
 use App\Exceptions\ApiException;
 use App\Models\AppArtifact;
+use App\Models\AppClone;
 use App\Models\CatalogApp;
 use App\Models\Device;
 use App\Models\Installation;
@@ -49,21 +50,32 @@ class InstallationService
         private readonly AuditService $audit,
     ) {}
 
-    public function prepare(User $user, Device $device, CatalogApp $app): Installation
+    /**
+     * With a $clone, prepares that per-device copy of the app: its own installation and signed build,
+     * leaving the original's (and other clones') untouched. The clone is checked against the device and
+     * the app here, so a caller cannot sign one for another phone or app; the storefront app is never cloned.
+     */
+    public function prepare(User $user, Device $device, CatalogApp $app, ?AppClone $clone = null): Installation
     {
+        if ($clone !== null && ($app->is_storefront || $clone->trashed() || $clone->device_id !== $device->id
+            || $clone->app_id !== $app->id || $clone->user_id !== $user->id)) {
+            throw new \InvalidArgumentException('The clone does not belong to this app and device, or the app cannot be cloned.');
+        }
         if ($device->user_id !== $user->id) {
             throw new ApiException(ErrorCode::DeviceNotEligible);
         }
         $this->assertSubscribed($user, $device);
         $artifact = $this->eligibleArtifact($device, $app);
 
-        return DB::transaction(function () use ($user, $device, $app, $artifact) {
+        return DB::transaction(function () use ($user, $device, $app, $artifact, $clone) {
             // The device row first, as SigningService::requestBuild locks it: a second prepare for
             // the same device waits here and then reuses this one's installation, instead of both
             // creating one or deadlocking on installation and device locks taken in opposite orders.
             Device::query()->whereKey($device->id)->lockForUpdate()->firstOrFail();
             $active = Installation::query()
                 ->where(['device_id' => $device->id, 'app_id' => $app->id])
+                // The original is the installation with no clone; each clone has its own.
+                ->when($clone === null, fn ($query) => $query->whereNull('app_clone_id'), fn ($query) => $query->where('app_clone_id', $clone->id))
                 ->whereIn('status', array_map(fn (InstallationStatus $status) => $status->value, Installation::ACTIVE))
                 ->lockForUpdate()
                 ->get();
@@ -100,7 +112,7 @@ class InstallationService
 
             // The storefront app embeds a one-time login code for this customer, so first launch
             // signs them in without a password.
-            $build = $this->signing->requestBuild($artifact, $device, bootstrapUser: $app->is_storefront ? $user : null);
+            $build = $this->signing->requestBuild($artifact, $device, bootstrapUser: $app->is_storefront ? $user : null, clone: $clone);
             app(\App\Services\Artifacts\ColdStorage::class)->prefetch($artifact);
             $installation = Installation::create([
                 'user_id' => $user->id,
@@ -108,6 +120,7 @@ class InstallationService
                 'app_id' => $app->id,
                 'artifact_id' => $artifact->id,
                 'signed_build_id' => $build->id,
+                'app_clone_id' => $clone?->id,
             ]);
             $this->event($installation, 'PREPARE_REQUESTED', ['signed_build_id' => $build->public_id]);
             $this->audit->record('installation.prepare_requested', $installation, after: [
@@ -115,7 +128,7 @@ class InstallationService
                 'artifact_id' => $artifact->public_id,
                 'device_id' => $device->public_id,
                 'reused_build' => $build->isDeliverable(),
-            ], actor: Actor::user($user));
+            ] + ($clone !== null ? ['clone_id' => $clone->public_id] : []), actor: Actor::user($user));
 
             if ($build->isDeliverable()) {
                 $this->markReady($installation);
@@ -232,15 +245,21 @@ class InstallationService
                 $assets[] = ['kind' => 'full-size-image', 'url' => url($app->iconUrl())];
             }
 
+            // A clone installs under its own ID and name: the build's name (what is inside the IPA)
+            // wins over a rename made after it was signed.
+            $clone = $installation->clone;
+            $build = $installation->signedBuild;
+            $title = $clone === null ? $app->name : ($build?->rebrand_name ?? $clone->display_name);
+
             $plist = new CFPropertyList;
             $plist->add((new CFTypeDetector(['castNumericStrings' => false]))->toCFType([
                 'items' => [[
                     'assets' => $assets,
                     'metadata' => [
-                        'bundle-identifier' => $artifact->signingBundleIdentifier($installation->signedBuild?->profile?->team),
+                        'bundle-identifier' => $artifact->signingBundleIdentifier($build?->profile?->team, $clone),
                         'bundle-version' => (string) $artifact->version,
                         'kind' => 'software',
-                        'title' => $app->name,
+                        'title' => $title,
                     ],
                 ]],
             ]));
