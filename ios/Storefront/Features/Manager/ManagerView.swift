@@ -1,66 +1,50 @@
 import SwiftUI
 
-/// Менеджер: every app prepared for or delivered to this iPhone, with the
-/// states the server can observe. «Загружено» is the last one: iOS does not
-/// report whether the install finished (IMPLEMENTATION_PLAN G13).
+/// Мои приложения: what needs the customer now, what can be updated, what is on this iPhone,
+/// and how to add a file of their own (redesign spec §4.4). «На этом iPhone» is honest about what
+/// the server knows: iOS does not report whether an install finished (IMPLEMENTATION_PLAN G13),
+/// so «загружено» means the file was delivered.
 struct ManagerView: View {
-    enum Filter: String, CaseIterable, Identifiable {
-        case all, active, delivered
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .all: "Все"
-            case .active: "В процессе"
-            case .delivered: "Загружено"
-            }
-        }
-        var symbol: String {
-            switch self {
-            case .all: "square.grid.2x2"
-            case .active: "arrow.triangle.2.circlepath"
-            case .delivered: "checkmark.circle"
-            }
-        }
-    }
-
     @Environment(\.apiClient) private var api
+    @Environment(\.catalog) private var catalog
     @EnvironmentObject private var installations: InstallationCoordinator
     @EnvironmentObject private var imports: ImportCenter
     @EnvironmentObject private var session: SessionStore
-    @State private var state: LoadState<[InstallationDTO]> = .loading
-    @State private var filter: Filter = .all
-    @Namespace private var filterSelection
+    @EnvironmentObject private var router: AppRouter
+    @StateObject private var model = LibraryModel()
+    @Namespace private var zoom
+    /// Gates the reload on return to the tab: the first appearance is `.task`'s job.
+    @State private var appearedOnce = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    StoreHeader()
-                        .padding(.bottom, 20)
-                    ManagerImportCards()
-                        .padding(.bottom, AppSpacing.generous)
-                    ManagerImportsSection()
-                        .padding(.bottom, AppSpacing.generous)
-                    filters
-                        .padding(.bottom, 12)
-                    StateContainerView(state: state, retry: { Task { await load() } }) { items in
-                        content(items)
+                LazyVStack(alignment: .leading, spacing: AppSpacing.generous) {
+                    library
+                    if offersImports {
+                        importSection
                     }
-                    .frame(minHeight: 360, alignment: .top)
                 }
                 .padding(.bottom, AppSpacing.generous)
             }
-            .background { BrandBackdrop() }
-            .background(AppPalette.canvas)
-            .navigationBarHiddenCompat()
-            .swipeBackEnabled()
+            .storeScreen("Мои приложения")
             .refreshable {
-                await load()
+                await reload()
                 // Also look again at installations polling gave up on.
                 await installations.resume()
             }
             // The library belongs to the account: reload when someone signs in or out.
-            .task(id: session.user?.id) { await load() }
+            .task(id: session.user?.id) { await reload() }
+            .onAppear {
+                markReadySeen()
+                if appearedOnce {
+                    Task { await reloadIfNeeded() }
+                }
+                appearedOnce = true
+            }
+            // A build that becomes ready while the customer is looking at the list is seen already.
+            .onChangeCompat(of: installations.pendingNotifications.count) { _ in markReadySeen() }
+            .environment(\.zoomNamespace, zoom)
             .storeDestinations()
             .alert("Импорт", isPresented: Binding(
                 get: { imports.message != nil },
@@ -82,172 +66,199 @@ struct ManagerView: View {
         }
     }
 
-    private var filters: some View {
-        HStack(spacing: 2) {
-            ForEach(Filter.allCases) { option in
-                let isSelected = filter == option
-                Button {
-                    withAnimation(Motion.select) { filter = option }
-                } label: {
-                    Label(option.title, systemImage: option.symbol)
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .frame(height: 36)
-                        .foregroundStyle(isSelected ? Color.white : Color.primary)
-                        .background {
-                            if isSelected {
-                                Capsule().fill(AppPalette.accent)
-                                    .matchedGeometryEffect(id: "filter", in: filterSelection)
-                            }
-                        }
-                        .contentShape(Capsule())
+    // MARK: Library
+
+    @ViewBuilder
+    private var library: some View {
+        switch model.state {
+        case .loading:
+            LibrarySkeleton()
+        case .loaded:
+            let sections = model.sections(live: installations.installations)
+            if sections.isEmpty {
+                emptyLibrary
+            } else {
+                LibrarySections(sections: sections)
+                    .animation(Motion.state, value: sections.layout)
+            }
+        case .empty, .offline, .unauthorized, .expired, .failed:
+            StateContainerView(state: model.state, retry: { Task { await reload() } }) { _ in EmptyView() }
+                .frame(minHeight: 360, alignment: .top)
+        }
+    }
+
+    private var emptyLibrary: some View {
+        UnavailableView(
+            title: "Пока ничего не установлено",
+            systemImage: "arrow.down.app",
+            description: "Найдите приложение в каталоге. Оно появится здесь вместе с обновлениями."
+        ) {
+            Button("Открыть каталог") { router.selectedTab = .catalog }
+                .buttonStyle(.capsule(.filled))
+        }
+        .frame(minHeight: 280)
+    }
+
+    // MARK: Imports
+
+    /// Signed out or expired: the library says «Войти», and there is nothing to import into.
+    private var offersImports: Bool {
+        switch model.state {
+        case .unauthorized, .expired: false
+        default: true
+        }
+    }
+
+    private var importSection: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+            SectionHeader("Импорт IPA")
+                .padding(.horizontal, AppSpacing.standard)
+            VStack(alignment: .leading, spacing: AppSpacing.section) {
+                if !(imports.uploads.isEmpty && imports.visibleImports.isEmpty) {
+                    ManagerImportsSection()
                 }
-                .buttonStyle(PressableStyle(scale: 0.95))
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                ManagerImportCards()
             }
         }
-        .padding(4)
-        .glassCapsule()
-        .selectionFeedback(trigger: filter)
-        .padding(.horizontal, AppSpacing.standard)
+    }
+
+    // MARK: Loading
+
+    private func reload() async {
+        async let importsRefreshed: Void = imports.refresh()
+        await model.reload(user: session.user?.id, library: fetchLibrary, catalog: fetchCatalogPage)
+        await importsRefreshed
+    }
+
+    private func reloadIfNeeded() async {
+        await model.reloadIfNeeded(user: session.user?.id, library: fetchLibrary, catalog: fetchCatalogPage)
+    }
+
+    private func fetchLibrary() async throws -> [InstallationDTO] {
+        #if DEBUG
+        // `-mockScenario empty` has no empty library of its own (the fixture is shared).
+        if MockTransport.Scenario.fromLaunchArguments() == .empty { return [] }
+        #endif
+        return try await PreparationRepository(api: api).library()
+    }
+
+    private func fetchCatalogPage(_ page: Int) async throws -> CatalogPage {
+        try await catalog.list(kind: .all, category: nil, sort: .updated, page: page, perPage: LibraryModel.catalogPageSize)
+    }
+
+    /// Arriving on the tab marks the ready builds as seen: the tab badge clears, the rows stay.
+    private func markReadySeen() {
+        guard router.selectedTab == .manager else { return }
+        let ready = installations.pendingNotifications.map(\.id)
+        if !ready.isEmpty {
+            installations.clearNotifications(ready)
+        }
+    }
+}
+
+// MARK: - Sections
+
+private struct LibrarySections: View {
+    let sections: LibraryModel.Sections
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.generous) {
+            section("В процессе", .inProgress, sections.inProgress)
+            section("Обновления", .updates, sections.updates)
+            section("На этом iPhone", .installed, sections.installed)
+        }
     }
 
     @ViewBuilder
-    private func content(_ items: [InstallationDTO]) -> some View {
-        let live = items.map { installations.installations[$0.app.id] ?? $0 }
-        let shown = live.filter { item in
-            switch filter {
-            case .all: true
-            case .active: item.isActive
-            case .delivered: item.status == .delivered
-            }
-        }
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Мои приложения")
-                    .font(.title2.weight(.bold))
-                Spacer()
-                Text("\(shown.count)")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, AppSpacing.standard)
-
-            if shown.isEmpty {
-                UnavailableView(
-                    filter == .all ? "Здесь появятся ваши приложения" : "Ничего нет",
-                    systemImage: "arrow.down.app",
-                    description: "Приложения, которые вы установите через Ru App Store, и их обновления будут показаны на этом экране."
-                )
-                .frame(minHeight: 280)
-            } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(shown) { item in
-                        ManagerRow(installation: item)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                        Divider().padding(.leading, 76)
+    private func section(_ title: String, _ group: LibraryModel.Group, _ items: [LibraryModel.Item]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+                SectionHeader(title, count: items.count)
+                    .padding(.horizontal, AppSpacing.standard)
+                VStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        LibraryRow(item: item, group: group)
+                        if index < items.count - 1 {
+                            RowSeparator()
+                        }
                     }
                 }
                 .padding(.horizontal, AppSpacing.standard)
             }
         }
     }
+}
 
-    private func load() async {
-        async let importsRefreshed: Void = refreshImports()
-        do {
-            let items = try await PreparationRepository(api: api).library()
-            // An empty library is content here (the empty message explains it), not an error.
-            state = .loaded(items)
-        } catch is CancellationError {
-        } catch {
-            state = LoadState(error: error)
+/// One app: the icon and text open its page, the button acts without navigating.
+private struct LibraryRow: View {
+    let item: LibraryModel.Item
+    let group: LibraryModel.Group
+    @Environment(\.zoomNamespace) private var zoom
+    @EnvironmentObject private var installations: InstallationCoordinator
+
+    private var app: StoreApp { item.app }
+    private var route: AppRoute { AppRoute(item.routeApp, from: "library") }
+
+    var body: some View {
+        AppRowLayout(
+            title: app.name,
+            subtitle: lines.subtitle,
+            status: RowStatus.live(for: installations.state(for: app)),
+            meta: lines.meta
+        ) {
+            AppIconView(app: app, size: IconSize.row)
+                .zoomSource(route, in: zoom)
+        } trailing: {
+            AppActionButton(app: app)
         }
-        await importsRefreshed
+        .opens(route)
     }
 
-    private func refreshImports() async {
-        await imports.refresh()
+    /// The version and the date on two lines: «Версия 1.0.0 · загружено 30 сент.» does not fit the
+    /// 185 pt text column on one, and a meta line is never cut short. A row with a status shows
+    /// neither (the status replaces the subtitle, and the version is not news there).
+    private var lines: (subtitle: String?, meta: String?) {
+        switch group {
+        case .inProgress:
+            return (nil, nil)
+        case .updates:
+            guard let catalogApp = item.catalogApp else { return (nil, nil) }
+            let date = catalogApp.updatedAt.map { RelativeDate.short($0) }
+            return (
+                catalogApp.version.isEmpty ? nil : "Версия \(catalogApp.version)",
+                date.map { "Обновлено \($0)" }
+            )
+        case .installed:
+            let date = ImportDates.parse(item.installation.deliveredAt).map(LibraryDates.delivered)
+            return (item.installation.version.map { "Версия \($0)" }, date.map { "Загружено \($0)" })
+        }
     }
 }
 
-private struct ManagerRow: View {
-    let installation: InstallationDTO
-    @Environment(\.displayScale) private var displayScale
+private enum LibraryDates {
+    private static let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.setLocalizedDateFormatFromTemplate("d MMM")
+        return formatter
+    }()
 
+    /// «30 сент.».
+    static func delivered(_ date: Date) -> String {
+        formatter.string(from: date)
+    }
+}
+
+/// The sections on their way: a title bar and four rows.
+private struct LibrarySkeleton: View {
     var body: some View {
-        HStack(spacing: 14) {
-            CachedImage(url: installation.app.iconUrl, maxPixel: ImagePixels.icon(62, scale: displayScale)) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                Image(systemName: "app.fill")
-                    .font(.title)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(AppPalette.accent.gradient)
-            }
-            .frame(width: 62, height: 62)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(alignment: .bottomTrailing) {
-                if installation.status == .delivered {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(.white, AppPalette.success)
-                        .offset(x: 5, y: 5)
-                }
-            }
-            .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(installation.app.name)
-                    .font(.body.weight(.medium))
-                Text(details)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Text(statusText)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(statusColor)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            AppActionButton(app: storeApp)
+        VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+            Capsule().fill(AppPalette.fill).frame(width: 180, height: 20).shimmering()
+            SkeletonRows(count: 4)
         }
-        .frame(minHeight: 82)
-        .accessibilityElement(children: .combine)
-    }
-
-    /// Enough of a StoreApp for the CTA, which follows the live installation.
-    private var storeApp: StoreApp {
-        StoreApp(
-            id: installation.app.id, name: installation.app.name, subtitle: "", category: "", developer: "",
-            systemImage: "app.fill", artwork: .derived(from: installation.app.id),
-            installState: installation.installState, iconURL: installation.app.iconUrl
-        )
-    }
-
-    private var details: String {
-        [installation.version.map { "v\($0)" }, installation.buildNumber.map { "сборка \($0)" }].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    private var statusText: String {
-        switch installation.status {
-        case .preparing: "Подготовка · \(InstallStage(progress: installation.preparation.progress).title)"
-        case .readyToInstall, .authorized: "Готово к установке"
-        case .manifestFetched: "Загружается"
-        case .delivered: "Загружено — проверьте экран «Домой»"
-        case .expired: "Ссылка устарела"
-        case .failed, .unknown: "Не удалось подготовить"
-        }
-    }
-
-    private var statusColor: Color {
-        switch installation.status {
-        case .delivered, .readyToInstall: AppPalette.success
-        case .failed, .expired: .red
-        case .preparing, .authorized, .manifestFetched, .unknown: .secondary
-        }
+        .padding(.horizontal, AppSpacing.standard)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Загрузка")
     }
 }
 
