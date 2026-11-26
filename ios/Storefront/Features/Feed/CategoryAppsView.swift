@@ -1,6 +1,7 @@
 import SwiftUI
 
 /// Every published app of one category, a page at a time, in the order the customer picks.
+/// The category's title is the large title; its description, when it has one, sits under it.
 struct CategoryAppsView: View {
     let category: StoreCategory
     @Environment(\.catalog) private var catalog
@@ -17,10 +18,10 @@ struct CategoryAppsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: AppSpacing.cozy) {
                 if !category.subtitle.isEmpty {
                     Text(category.subtitle)
-                        .font(.subheadline)
+                        .font(.rowSubtitle)
                         .foregroundStyle(.secondary)
                 }
                 CatalogAppList(model: model, source: "category-\(category.id)") {
@@ -28,10 +29,11 @@ struct CategoryAppsView: View {
                 }
             }
             .padding(.horizontal, AppSpacing.standard)
-            .padding(.bottom, 36)
+            .padding(.bottom, AppSpacing.generous)
         }
         .background(AppPalette.canvas)
         .navigationTitle(category.title)
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 SortMenu(sort: $model.filter.sort, inToolbar: true)
