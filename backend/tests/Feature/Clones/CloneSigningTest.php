@@ -4,6 +4,7 @@ use App\Enums\AppleDeviceStatus;
 use App\Services\Apple\AppleDevice;
 use App\Enums\ArtifactStatus;
 use App\Enums\DeviceRegistrationStatus;
+use App\Enums\PipelineJobStatus;
 use App\Enums\SignedBuildStatus;
 use App\Models\AppArtifact;
 use App\Models\AppClone;
@@ -13,6 +14,7 @@ use App\Models\Certificate;
 use App\Models\Device;
 use App\Models\DeviceRegistration;
 use App\Models\MembershipYear;
+use App\Models\PipelineJob;
 use App\Models\Runner;
 use App\Models\SignedBuild;
 use App\Models\SigningProfile;
@@ -476,3 +478,74 @@ function verifyCloneBuild(SignedBuild $build, string $ipa): string
 
     return app(SignatureVerifier::class)->verify($build->fresh());
 }
+
+it('fails a clone of an app that went on the shim skip list after it was requested, at prepare', function () {
+    $signing = app(SigningService::class);
+    $build = $signing->requestBuild($this->artifact, $this->device, clone: $this->clone);
+    config(['storefront.signing.compat_shim.skip_bundle_ids' => ['com.ruappstore.vk']]);
+
+    expect($signing->prepare($build))->toBe('CLONE_UNSUPPORTED');
+
+    $build->refresh();
+    expect($build->status)->toBe(SignedBuildStatus::SigningFailed)
+        ->and($build->status_reason)->toBe('CLONE_UNSUPPORTED')
+        // Nothing was provisioned and nothing was queued for a runner.
+        ->and(SigningProfile::query()->count())->toBe(0)
+        ->and($build->signing_profile_id)->toBeNull()
+        ->and(PipelineJob::query()->where('type', SigningService::RUNNER_JOB_TYPE)->count())->toBe(0);
+});
+
+it('fails an unsupported queued clone in lease and leases the next job in the same call', function () {
+    config(['storefront.signing.shared_builds' => false]);
+    $signing = app(SigningService::class);
+    $cloneBuild = $signing->requestBuild($this->artifact, $this->device, clone: $this->clone);
+    expect($signing->prepare($cloneBuild))->toBe('QUEUED_FOR_RUNNER');
+    $original = $signing->requestBuild($this->artifact, $this->device);
+    expect($signing->prepare($original))->toBe('QUEUED_FOR_RUNNER');
+
+    // The app goes on the skip list while both are queued; the clone job is first in line.
+    config(['storefront.signing.compat_shim.skip_bundle_ids' => ['com.ruappstore.vk']]);
+    $cloneJob = PipelineJob::query()->where('subject_type', $cloneBuild->getMorphClass())->where('subject_id', $cloneBuild->id)->where('type', SigningService::RUNNER_JOB_TYPE)->firstOrFail();
+
+    $lease = $signing->lease($this->runner->fresh());
+
+    expect($lease)->not->toBeNull()
+        ->and($lease['signed_build_id'])->toBe($original->public_id)
+        ->and($lease['bundle_identifier'])->toBe('com.ruappstore.vk');
+    $cloneBuild->refresh();
+    expect($cloneBuild->status)->toBe(SignedBuildStatus::SigningFailed)
+        ->and($cloneBuild->status_reason)->toBe('CLONE_UNSUPPORTED')
+        ->and($cloneJob->fresh()->status)->toBe(PipelineJobStatus::Cancelled)
+        // Later polls are not stuck on it.
+        ->and($signing->lease($this->runner->fresh()))->toBeNull();
+});
+
+it('gives a clone the vendor bundle ID when the original is signed under it', function () {
+    // The primary team signs com.ruappstore.vk under its own ID, so the original sees the vendor ID.
+    $build = app(SigningService::class)->requestBuild($this->artifact, $this->device, clone: $this->clone);
+    $lease = ($this->leaseOf)($build);
+
+    expect($lease['bundle_identifier'])->toBe('com.ruappstore.vk.c2')
+        ->and($lease['original_bundle_identifier'])->toBe('com.ruappstore.vk');
+});
+
+it('gives a clone the vendor bundle ID of a kept app exactly as the original gets it', function () {
+    $shim = app(CompatShim::class);
+    $listed = AppArtifact::factory()->for(CatalogApp::factory()->create(['bundle_identifier' => 'com.ruappstore.game']), 'app')->create([
+        'bundle_identifier' => 'com.vendor.game',
+        'inspection' => ['entitlements' => ['keychain-access-groups' => ['x']]],
+    ]);
+    $plain = AppArtifact::factory()->for(CatalogApp::factory()->create(['bundle_identifier' => 'com.ruappstore.other']), 'app')->create([
+        'bundle_identifier' => 'com.vendor.other',
+        'inspection' => ['entitlements' => ['keychain-access-groups' => ['x']]],
+    ]);
+    $clone = new AppClone(['number' => 4]);
+    config(['storefront.signing.compat_shim.keep_bundle_ids' => ['com.vendor.game']]);
+
+    // Kept: the original sees the vendor ID, and so does the clone (never its .c4 ID).
+    expect($shim->originalBundleFor($listed))->toBe('com.vendor.game')
+        ->and($shim->originalBundleFor($listed, $clone))->toBe('com.vendor.game')
+        // Neither signed under the vendor ID nor kept: the original sees none, and so the clone sees none.
+        ->and($shim->originalBundleFor($plain))->toBeNull()
+        ->and($shim->originalBundleFor($plain, $clone))->toBeNull();
+});

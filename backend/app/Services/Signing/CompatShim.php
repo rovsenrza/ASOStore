@@ -3,6 +3,7 @@
 namespace App\Services\Signing;
 
 use App\Models\AppArtifact;
+use App\Models\AppClone;
 use Illuminate\Support\Facades\Log;
 use LogicException;
 
@@ -188,6 +189,23 @@ class CompatShim
     }
 
     /**
+     * Why a clone of this app cannot be signed, or null when it can: the app is on the shim skip list, or
+     * the shim itself is unavailable. Checked before a clone build is provisioned and before it is leased,
+     * so an unsupported clone fails its own build and never the runner's queue.
+     */
+    public function cloneUnsupportedReason(AppArtifact $artifact): ?string
+    {
+        if ($this->skipped($artifact)) {
+            return "Clones are not supported for {$artifact->bundle_identifier}.";
+        }
+        if (! $this->enabled() || $this->encoded() === null) {
+            return "Clones need the compat shim, which is unavailable (clone of {$artifact->bundle_identifier}).";
+        }
+
+        return null;
+    }
+
+    /**
      * A clone's dylibs: the original's set minus the push relays (it has no push), with the shim always
      * first. The shim carries the clone's keychain isolation (RuStoreKeychainGroup): without it the clone
      * would share the original's login, so a clone with no shim is refused, never signed.
@@ -198,13 +216,10 @@ class CompatShim
      */
     private function cloneDylibsFor(AppArtifact $artifact): array
     {
-        if ($this->skipped($artifact)) {
-            throw new LogicException("Clones are not supported for {$artifact->bundle_identifier}.");
+        if (($reason = $this->cloneUnsupportedReason($artifact)) !== null) {
+            throw new LogicException($reason);
         }
-        $content = $this->enabled() ? $this->encoded() : null;
-        if ($content === null) {
-            throw new LogicException("Clones need the compat shim, which is unavailable (clone of {$artifact->bundle_identifier}).");
-        }
+        $content = $this->encoded();
         $others = array_filter(
             $this->dylibsFor($artifact),
             fn (array $dylib) => $dylib['name'] !== self::NAME && ! in_array($dylib['name'], self::PUSH_RELAY_NAMES, true),
@@ -738,19 +753,30 @@ class CompatShim
     /**
      * The IPA's own bundle ID, when the app must keep seeing it (KeptBundleIds) and signing
      * gives it another one. The runner records it in Info.plist and the shim answers the
-     * app's bundle-ID lookups with it.
+     * app's bundle-ID lookups with it. A clone (its `.cN` ID is never shown to a vendor) gets the vendor ID
+     * whenever the original sees it: signed under it, or kept.
      */
-    public function originalBundleFor(AppArtifact $artifact): ?string
+    public function originalBundleFor(AppArtifact $artifact, ?AppClone $clone = null): ?string
     {
         $original = $artifact->bundle_identifier;
+        if (! $this->enabled() || ! is_string($original)) {
+            return null;
+        }
+        $kept = app(KeptBundleIds::class)->matches($original);
+        if ($clone !== null) {
+            // A clone always carries the shim, so it can always answer. What a vendor server saw from the
+            // original it must see from the clone: the vendor's ID when the original is signed under it
+            // (nothing else would be told) or already gets it as a kept ID; never the clone's `.cN` ID.
+            return $original === $artifact->signingBundleIdentifier() || $kept ? $original : null;
+        }
         // A plain «as is» build carries nothing of ours, so nothing could answer the lookups; an
         // «as is + shim» build has the shim, so a listed one can still see its vendor bundle ID.
         $untouched = $this->asIs($artifact) && ! $this->asIsWithShim($artifact);
-        if (! $this->enabled() || $untouched || ! is_string($original) || $original === $artifact->signingBundleIdentifier()) {
+        if ($untouched || $original === $artifact->signingBundleIdentifier()) {
             return null;
         }
 
-        return app(KeptBundleIds::class)->matches($original) ? $original : null;
+        return $kept ? $original : null;
     }
 
     private function encoded(): ?string

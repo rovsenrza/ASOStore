@@ -214,6 +214,13 @@ class SigningService
             return 'SKIPPED_'.$build->status->value;
         }
         // A cold original comes back now, so the runner's source download finds it local.
+        // An app that cannot carry a clone (the shim skip list changed after the build was requested)
+        // fails this build now, before a profile is made for it.
+        if ($build->clone !== null && ($unsupported = app(CompatShim::class)->cloneUnsupportedReason($build->artifact)) !== null) {
+            $this->failBuild($build, 'CLONE_UNSUPPORTED', $unsupported);
+
+            return 'CLONE_UNSUPPORTED';
+        }
         app(\App\Services\Artifacts\ColdStorage::class)->prefetch($build->artifact);
 
         try {
@@ -317,6 +324,16 @@ class SigningService
                     continue;
                 }
 
+                // A clone queued before its app went on the shim skip list can never be described: fail
+                // this one build and job here, so it never blocks the queue (describe() would throw and
+                // roll the transaction back, leaving it first in line for every poll).
+                if ($build->clone !== null && ($unsupported = app(CompatShim::class)->cloneUnsupportedReason($build->artifact)) !== null) {
+                    $this->states->transition($job, PipelineJobStatus::Cancelled, $unsupported, Actor::system('signing'));
+                    $this->failBuild($build, 'CLONE_UNSUPPORTED', $unsupported);
+
+                    continue;
+                }
+
                 $this->jobs->lease($job, $runner->key_id, self::LEASE_SECONDS);
                 $this->states->transition($build, SignedBuildStatus::Signing, actor: Actor::worker($runner->key_id));
 
@@ -385,7 +402,7 @@ class SigningService
             $lease['bootstrap_claim'] = $build->bootstrap_claim_encrypted;
         }
         // The vendor's bundle ID, for apps whose servers check it (CompatShim::originalBundleFor).
-        if (($original = app(CompatShim::class)->originalBundleFor($artifact)) !== null) {
+        if (($original = app(CompatShim::class)->originalBundleFor($artifact, $clone)) !== null) {
             $lease['original_bundle_identifier'] = $original;
         }
         // The vendor's team ID, so Info.plist values built from it are re-prefixed with ours.
