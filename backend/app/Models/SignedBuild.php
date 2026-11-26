@@ -21,6 +21,7 @@ use Illuminate\Support\Carbon;
  * @property int|null $apple_team_id
  * @property int|null $signing_profile_id
  * @property int|null $certificate_id
+ * @property int|null $app_clone_id
  * @property string|null $sha256
  * @property int|null $size_bytes
  * @property string|null $storage_path
@@ -46,7 +47,7 @@ class SignedBuild extends Model
     public const FORMAT_DELTA_V2 = 'delta-v2';
 
     protected $fillable = [
-        'artifact_id', 'device_id', 'apple_team_id', 'signing_profile_id', 'certificate_id', 'status', 'status_reason',
+        'artifact_id', 'device_id', 'apple_team_id', 'signing_profile_id', 'certificate_id', 'app_clone_id', 'status', 'status_reason',
         'format', 'delivered_size', 'sha256', 'size_bytes', 'storage_path', 'signing_report', 'signed_at', 'verified_at', 'expires_at', 'last_used_at',
         'bootstrap_claim_encrypted',
     ];
@@ -151,6 +152,14 @@ class SignedBuild extends Model
     public function installations(): HasMany
     {
         return $this->hasMany(Installation::class);
+    }
+
+    /**
+     * @return BelongsTo<AppClone, $this>
+     */
+    public function clone(): BelongsTo
+    {
+        return $this->belongsTo(AppClone::class, 'app_clone_id')->withTrashed();
     }
 
     /**
