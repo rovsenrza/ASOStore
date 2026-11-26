@@ -10,6 +10,7 @@ use App\Exceptions\ApiException;
 use App\Jobs\PrepareSigningJob;
 use App\Jobs\VerifySignatureJob;
 use App\Models\AppArtifact;
+use App\Models\AppClone;
 use App\Models\AppleTeam;
 use App\Models\Certificate;
 use App\Models\DeltaCore;
@@ -28,6 +29,7 @@ use App\StateMachines\StateMachine;
 use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use League\Flysystem\Local\LocalFilesystemAdapter;
 use RuntimeException;
@@ -57,6 +59,11 @@ class SigningService
     /** Where a delta pack keeps its manifest (docs/adr/DELTA_BUILDS.md, DELTA_V3.md). */
     private const PACK_MANIFEST = 'Payload/.delta-manifest.json';
 
+    /** The icon files a clone's lease carries (scripts/rebrand-ipa.py ICON_FILES), under its icon_path. */
+    public const CLONE_ICON_NAMES = [
+        'RuStoreIcon60x60@2x.png', 'RuStoreIcon60x60@3x.png', 'RuStoreIcon76x76@2x~ipad.png', 'RuStoreIcon83.5x83.5@2x~ipad.png',
+    ];
+
     /** Builds that are either usable or on their way to being usable. */
     private const LIVE = [
         SignedBuildStatus::SigningPending, SignedBuildStatus::Signing, SignedBuildStatus::Signed,
@@ -75,17 +82,19 @@ class SigningService
      * $sharedOnly the device's own builds do not count (team pre-signing: a build for one
      * device does not serve the rest of the team). With $deltaV2Only only a `delta-v2` build (or one not yet
      * uploaded) counts: the delta v3 migration replaces a team's older whole and `delta-v1` builds.
+     * A clone has builds of its own, always per device, and a build counts for it only while it
+     * carries the clone's current name and icon; the original never reuses a clone's build.
      */
-    public function requestBuild(AppArtifact $artifact, Device $device, int $priority = 0, ?User $bootstrapUser = null, bool $sharedOnly = false, bool $deltaV2Only = false): SignedBuild
+    public function requestBuild(AppArtifact $artifact, Device $device, int $priority = 0, ?User $bootstrapUser = null, bool $sharedOnly = false, bool $deltaV2Only = false, ?AppClone $clone = null): SignedBuild
     {
-        return DB::transaction(function () use ($artifact, $device, $priority, $bootstrapUser, $sharedOnly, $deltaV2Only) {
+        return DB::transaction(function () use ($artifact, $device, $priority, $bootstrapUser, $sharedOnly, $deltaV2Only, $clone) {
             // The storefront app embeds a one-time login code per build, so it is always signed
             // fresh (never a reused build with a code already redeemed on an earlier install).
             $bootstrap = $bootstrapUser !== null && $artifact->app->is_storefront;
 
             // Also locks the first build: locking an empty build query cannot prevent duplicate inserts.
             Device::query()->whereKey($device->id)->lockForUpdate()->firstOrFail();
-            $teamId = $this->sharedTeamFor($artifact, $device, $bootstrap);
+            $teamId = $this->sharedTeamFor($artifact, $device, $bootstrap, $clone);
             if ($teamId !== null) {
                 // Devices of one team ask for the same shared build: one maker per team.
                 AppleTeam::query()->whereKey($teamId)->lockForUpdate()->firstOrFail();
@@ -93,6 +102,7 @@ class SigningService
             if (! $bootstrap) {
                 $candidates = SignedBuild::query()
                     ->where('artifact_id', $artifact->id)
+                    ->when($clone === null, fn ($query) => $query->whereNull('app_clone_id'), fn ($query) => $query->where('app_clone_id', $clone->id))
                     ->where(fn ($query) => $query
                         ->when(! $sharedOnly || $teamId === null, fn ($query) => $query->orWhere('device_id', $device->id))
                         ->when($teamId !== null, fn ($query) => $query->orWhere(fn ($query) => $query->whereNull('device_id')->where('apple_team_id', $teamId))))
@@ -102,6 +112,7 @@ class SigningService
                     ->lockForUpdate()
                     ->get()
                     ->filter(fn (SignedBuild $build) => ($build->status !== SignedBuildStatus::Deliverable || $build->isDeliverable()) && $build->serves($device)
+                        && ($clone === null || ($build->rebrand_name === $clone->display_name && $build->rebrand_icon_sha256 === $clone->icon_sha256))
                         && (! $deltaV2Only || $build->format === self::FORMAT_DELTA_V2
                             || in_array($build->status, [SignedBuildStatus::SigningPending, SignedBuildStatus::Signing], true)));
                 $existing = $candidates->first(fn (SignedBuild $build) => $build->status === SignedBuildStatus::Deliverable) ?? $candidates->first();
@@ -118,6 +129,9 @@ class SigningService
 
             $attributes = ['artifact_id' => $artifact->id, 'last_used_at' => now()]
                 + ($teamId !== null ? ['device_id' => null, 'apple_team_id' => $teamId] : ['device_id' => $device->id]);
+            if ($clone !== null) {
+                $attributes += ['app_clone_id' => $clone->id, 'rebrand_name' => $clone->display_name, 'rebrand_icon_sha256' => $clone->icon_sha256];
+            }
             if ($bootstrap) {
                 $attributes['bootstrap_claim_encrypted'] = app(ClaimService::class)
                     ->mint($bootstrapUser, $device, (int) config('storefront.claims.bootstrap_ttl_minutes', 60));
@@ -141,8 +155,12 @@ class SigningService
      * the storefront app (one-time login code), or sharing switched off, or no eligible team
      * (preparation then fails with DEVICE_NOT_ELIGIBLE, as before).
      */
-    private function sharedTeamFor(AppArtifact $artifact, Device $device, bool $bootstrap): ?int
+    private function sharedTeamFor(AppArtifact $artifact, Device $device, bool $bootstrap, ?AppClone $clone = null): ?int
     {
+        // A clone has its own bundle ID, name and icon on one device: never a team's shared build.
+        if ($clone !== null) {
+            return null;
+        }
         // Relay-hook apps (MAX, Yaqin) are signed per device: their build carries the device's UDID
         // in the profile, which the notification relay reads to tie the install to a subscription. A
         // shared (team) build has no single UDID, so its relay can register but the server cannot
@@ -201,7 +219,7 @@ class SigningService
         try {
             $profile = $build->isShared()
                 ? $this->profiles->ensureShared($build->artifact, $build->team)
-                : $this->profiles->ensure($build->artifact, $build->device);
+                : $this->profiles->ensure($build->artifact, $build->device, $build->clone);
         } catch (SigningUnavailable $unavailable) {
             $this->failBuild($build, $unavailable->reason, $unavailable->getMessage());
 
@@ -316,6 +334,7 @@ class SigningService
     {
         $artifact = $build->artifact;
         $profile = $build->profile ?? throw new RuntimeException('Leased build has no profile.');
+        $clone = $build->clone;
         $source = [
             'sha256' => $artifact->sha256,
             'size_bytes' => $artifact->size_bytes,
@@ -331,7 +350,7 @@ class SigningService
             'lease_expires_at' => $job->lease_expires_at?->toIso8601ZuluString(),
             'signed_build_id' => $build->public_id,
             // The runner re-identifies the IPA to these IDs before signing.
-            'bundle_identifier' => $artifact->signingBundleIdentifier($profile->team),
+            'bundle_identifier' => $artifact->signingBundleIdentifier($profile->team, $clone),
             'team_identifier' => $profile->team->apple_team_id,
             'certificate_sha1' => strtoupper($certificate->sha1_fingerprint),
             'profile' => ['uuid' => $profile->uuid, 'content' => $profile->content_encrypted],
@@ -339,14 +358,14 @@ class SigningService
                 'path' => $extension['path'],
                 'bundle_identifier' => $extension['bundle_identifier'],
                 'profile' => ['uuid' => $extension['profile']->uuid, 'content' => $extension['profile']->content_encrypted],
-            ], $this->profiles->extensionProfiles($artifact, $profile)),
+            ], $this->profiles->extensionProfiles($artifact, $profile, $clone)),
             // Launch-compatibility shim for apps that share through an App Group / keychain. The
             // device UDID selects the VK dylib variant (full relay for test devices, Face-ID-only
             // otherwise); a shared/team build has no single device, so it gets the Face-ID-only one.
-            'inject_dylibs' => app(CompatShim::class)->dylibsFor($artifact, $build->device?->udid_encrypted),
+            'inject_dylibs' => app(CompatShim::class)->dylibsFor($artifact, $build->device?->udid_encrypted, $clone !== null),
             // Also inject the (shim-only) dylib into app extensions, e.g. a VPN packet-tunnel that
             // shares its config with the app through an App Group (CompatShim::injectsIntoExtensions).
-            'inject_into_extensions' => app(CompatShim::class)->injectsIntoExtensions($artifact),
+            'inject_into_extensions' => app(CompatShim::class)->injectsIntoExtensions($artifact, $clone !== null),
             // Instant certificate: one reseller profile for every bundle (only the external runner leases these).
             'single_profile' => $profile->team->isExternal(),
             'source' => $source,
@@ -356,6 +375,11 @@ class SigningService
             'upload_path' => "/api/worker/v1/jobs/{$job->public_id}/artifact",
             'result_path' => "/api/worker/v1/jobs/{$job->public_id}/result",
         ];
+        // A clone: its own name and icon, and a keychain group no other app holds.
+        if ($clone !== null) {
+            $lease['rebrand'] = ['display_name' => $build->rebrand_name ?? $clone->display_name, 'icons' => $this->cloneIcons($clone)];
+            $lease['keychain_group'] = $profile->team->apple_team_id.'.'.$lease['bundle_identifier'];
+        }
         // One-time storefront login code to embed in Info.plist (storefront builds only).
         if ($build->bootstrap_claim_encrypted !== null) {
             $lease['bootstrap_claim'] = $build->bootstrap_claim_encrypted;
@@ -370,6 +394,33 @@ class SigningService
         }
 
         return $lease;
+    }
+
+    /**
+     * The clone's four home-screen icons for the lease: the PNGs under its icon_path on the artifacts
+     * disk, or none (the original icon stays) when it has no icon or a file is missing.
+     *
+     * @return list<array{name: string, content: string}>
+     */
+    private function cloneIcons(AppClone $clone): array
+    {
+        if ($clone->icon_path === null || $clone->icon_path === '') {
+            return [];
+        }
+        $disk = Storage::disk('artifacts');
+        $icons = [];
+        foreach (self::CLONE_ICON_NAMES as $name) {
+            $path = rtrim($clone->icon_path, '/').'/'.$name;
+            $bytes = $disk->exists($path) ? $disk->get($path) : null;
+            if (! is_string($bytes) || $bytes === '') {
+                Log::warning('signing.clone_icon_missing', ['clone' => $clone->public_id, 'path' => $path]);
+
+                return [];
+            }
+            $icons[] = ['name' => $name, 'content' => base64_encode($bytes)];
+        }
+
+        return $icons;
     }
 
     /**

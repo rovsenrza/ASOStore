@@ -57,12 +57,18 @@ class CompatShim
     }
 
     /**
-     * The dylibs to inject for one artifact, in the runner's lease shape.
+     * The dylibs to inject for one artifact, in the runner's lease shape. A clone gets only the
+     * shim (no relay, bypass or app-specific dylibs: it has no push, and its own keychain group).
      *
      * @return list<array{name: string, content: string}>
      */
-    public function dylibsFor(AppArtifact $artifact, ?string $deviceUdid = null): array
+    public function dylibsFor(AppArtifact $artifact, ?string $deviceUdid = null, bool $clone = false): array
     {
+        if ($clone) {
+            $content = $this->enabled() && ! $this->skipped($artifact) ? $this->encoded() : null;
+
+            return $content !== null ? [['name' => self::NAME, 'content' => $content]] : [];
+        }
         // A build published «as is» is only re-signed: nothing of ours goes into it — except the
         // plain App-Group/keychain shim for the builds listed «as is + shim». Listed on purpose, so
         // they get it even when the IPA carries no entitlements (a stripped, unsigned binary).
@@ -661,9 +667,9 @@ class CompatShim
      * (VKRelay, AvitoRelay and TGRelay return early when the bundle is an .appex); the MAX/VTB hooks
      * do not guard themselves yet, so an app carrying one of them is still kept out of its extensions.
      */
-    public function injectsIntoExtensions(AppArtifact $artifact): bool
+    public function injectsIntoExtensions(AppArtifact $artifact, bool $clone = false): bool
     {
-        $names = array_column($this->dylibsFor($artifact), 'name');
+        $names = array_column($this->dylibsFor($artifact, clone: $clone), 'name');
         // The shim must reach the extensions so their App-Group lookups are mapped the same way the
         // main app's are. The listed relay dylibs ride on the main binary only and no-op in an
         // extension (so zsign -P injecting them there is harmless), so they do not disqualify it.
