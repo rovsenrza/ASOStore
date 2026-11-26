@@ -2,6 +2,36 @@
 
 Date: 2026-11-27. Status: approved direction, pending spikes. Target release: iOS app 1.8.
 
+> **Revised 2026-11-27 after the device spike: approach 1 (wildcard) is replaced.** A clone
+> signed under a wildcard App ID lacks every capability the app expects. VK aborted at launch
+> on `+[INPreferences siriAuthorizationStatus]` (no `com.apple.developer.siri`) and logged
+> HealthKit entitlement errors. The owner's requirement is that a clone works exactly like the
+> original. So on our own teams **every clone gets its own explicit App ID with the original's
+> capabilities**, made the same way the original's is (`ProfileProvisioner::makeProfiles`
+> with the clone's bundle ID). Measured on team 5CV985HSCG: App ID + 13 capabilities + ad-hoc
+> profile in 10.3 s, zsign 3 s. On instant teams the reseller's wildcard profile is still the
+> only option, so the shim covers missing entitlements there (Siri is done, see
+> `RuStoreCompat.m` "Siri without a Siri entitlement"). The wildcard sections below are kept
+> for history. Where they disagree with this note, this note wins.
+>
+> Spike result on device 1 (VK, clone `com.ruappstore.tge7c5f45f42a430d859e4.c2`, explicit
+> profile, keychain narrowed to `[TEAM.<clone>]`, CompatShim only, no relay):
+> - The clone opened logged out and the owner logged in with a second account.
+> - Reels, messages and photos work.
+> - The original VK stayed in its own account.
+> - The reverse keychain leak did not show.
+> - A crash after login came from the spike itself, which had deleted `PlugIns/`. VK keeps
+>   its resource bundles there. The real runner keeps them and signs the extensions.
+>
+> Consequences for the build:
+> - Each clone extension also needs its own App ID and profile. The runner's
+>   per-bundle profile path covers this.
+> - `ensureBundleId`'s prefix lookup grows with clones. Store the App ID resource ID per
+>   clone and look it up directly.
+> - Clones are not team-shared (the profile lists one device).
+> - Keep `keychain-access-groups = [TEAM.<clone bundle>]`. The runner must pass `-e` per
+>   bundle even with extensions present.
+
 ## Intent
 
 A customer installs an app (e.g. VK) and then wants a second, third, … copy of it on the
