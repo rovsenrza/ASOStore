@@ -21,6 +21,9 @@ class CloneIcons
 
     public const MAX_BYTES = 5 * 1024 * 1024;
 
+    /** The largest source side (px). Decoding allocates width x height x 4 bytes, so a small file of a huge picture must be refused from its header, before any decode. */
+    public const MAX_SIDE = 4096;
+
     /** @var array<string, int> File name => side in px. */
     private const SIZES = [
         'RuStoreIcon60x60@2x.png' => 120,
@@ -49,6 +52,9 @@ class CloneIcons
         }
         if ($size[0] < self::MIN_SIDE) {
             return 'Иконка слишком маленькая: нужно не меньше '.self::MIN_SIDE.' px.';
+        }
+        if ($size[0] > self::MAX_SIDE) {
+            return 'Иконка слишком большая: нужно не больше '.self::MAX_SIDE.' px по стороне.';
         }
 
         return null;

@@ -107,6 +107,10 @@ class CloneController extends Controller
         $device = $this->enabledDevice($request);
         $model = $this->owned($request, $device, $clone);
 
+        // A multipart PATCH that PHP did not parse arrives empty: say so instead of answering 200 with no change.
+        if (! $request->exists('display_name') && ! $request->hasFile('icon') && ! $request->exists('icon') && ! $request->exists('reset_icon')) {
+            throw ValidationException::withMessages(['display_name' => ['Укажите, что изменить: название, иконку или возврат иконки.']]);
+        }
         $name = $this->name($request, required: false);
         $icon = $this->icon($request);
 

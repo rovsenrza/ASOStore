@@ -2610,7 +2610,7 @@ paths:
           - 409 APP_NOT_INSTALLED: the app itself has not been installed (DELIVERED) on this device yet
           - 409 CLONE_UNSUPPORTED: the storefront app, or an app clones cannot be made of
           - 422 VALIDATION_FAILED: `display_name` is 1-30 characters after trimming (default "<App> <number>" when omitted);
-            `icon` is a square PNG or JPEG, at least 180 px, at most 5 MB
+            `icon` is a square PNG or JPEG, 180 to 4096 px, at most 5 MB
         The response is 202 while signing starts and 200 when a ready build is reused, as for prepare. Poll
         `GET /installations/{id}` and authorize as for any install. A refused request creates no clone.
       security:
@@ -2627,7 +2627,7 @@ paths:
               type: object
               properties:
                 display_name: { type: string, minLength: 1, maxLength: 30 }
-                icon: { type: string, format: binary, description: 'Square PNG or JPEG, 180 px or more, up to 5 MB. Omit to keep the original icon.' }
+                icon: { type: string, format: binary, description: 'Square PNG or JPEG, 180 to 4096 px, up to 5 MB. Omit to keep the original icon.' }
       responses:
         "200":
           description: Created; a ready build is reused
@@ -4067,7 +4067,7 @@ components:
           properties:
             clones_enabled:
               type: boolean
-              description: 'Clones may be offered for this app on the calling device. While clones are being proven it is true only for the devices on the server''s allow-list.'
+              description: 'Clones may be offered for this app on the calling device: false for apps that cannot be cloned (the storefront app, apps on the shim skip list). While clones are being proven it is true only for the devices on the server''s allow-list.'
             description: { type: [string, "null"] }
             release_notes: { type: [string, "null"] }
             support_url: { type: [string, "null"] }

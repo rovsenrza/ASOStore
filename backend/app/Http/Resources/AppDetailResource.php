@@ -5,6 +5,7 @@ namespace App\Http\Resources;
 use App\Models\CatalogApp;
 use App\Services\Clones\CloneAvailability;
 use App\Services\Devices\CurrentDevice;
+use App\Services\Signing\CompatShim;
 use Illuminate\Http\Request;
 
 /**
@@ -33,7 +34,11 @@ class AppDetailResource extends AppSummaryResource
         $summary['privacy_url'] = $this->privacy_url;
 
         // Whether the clone sheet may be offered for the calling device (it is switched on per device while clones are proven).
-        $summary['clones_enabled'] = (bool) config('storefront.clones.enabled') || CloneAvailability::enabledFor(app(CurrentDevice::class)->resolve($request));
+        // False for apps that cannot be cloned (the storefront app, apps the shim cannot clone), as the API would refuse them.
+        $artifact = $this->publishedArtifact;
+        $summary['clones_enabled'] = ! $this->is_storefront
+            && ($artifact === null || app(CompatShim::class)->cloneUnsupportedReason($artifact) === null)
+            && CloneAvailability::enabledFor(app(CurrentDevice::class)->resolve($request));
 
         return $summary;
     }

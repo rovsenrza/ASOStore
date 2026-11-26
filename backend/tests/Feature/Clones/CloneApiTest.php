@@ -22,6 +22,22 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\OpenApiContract;
 use Tests\Support\ScriptedApple;
 
+/** A PNG made by hand, so a huge or incompressible picture can be had without GD allocating it. */
+function pngBytes(int $width, int $height, bool $random = false, int $bitDepth = 8): string
+{
+    $rowBytes = (int) ceil($width * $bitDepth / 8);
+    $chunk = fn (string $type, string $data) => pack('N', strlen($data)).$type.$data.pack('N', crc32($type.$data));
+    $deflate = deflate_init(ZLIB_ENCODING_DEFLATE);
+    $compressed = '';
+    for ($y = 0; $y < $height; $y++) {
+        $row = "\0".($random ? random_bytes($rowBytes) : str_repeat("\0", $rowBytes));
+        $compressed .= deflate_add($deflate, $row, ZLIB_NO_FLUSH);
+    }
+    $compressed .= deflate_add($deflate, '', ZLIB_FINISH);
+
+    return "\x89PNG\r\n\x1a\n".$chunk('IHDR', pack('NNCCCCC', $width, $height, $bitDepth, 0, 0, 0, 0)).$chunk('IDAT', $compressed).$chunk('IEND', '');
+}
+
 beforeEach(function () {
     Queue::fake();
     Storage::fake('artifacts');
@@ -171,10 +187,29 @@ it('rejects a non-square or tiny icon', function () {
     $this->postJson($this->url, ['display_name' => 'VK 2', 'icon' => ($this->icon)(512, 300)])->assertStatus(422)->assertJsonPath('error.code', 'VALIDATION_FAILED')->assertJsonStructure(['error' => ['details' => ['fields' => ['icon']]]]);
     $this->postJson($this->url, ['display_name' => 'VK 2', 'icon' => ($this->icon)(100)])->assertStatus(422)->assertJsonStructure(['error' => ['details' => ['fields' => ['icon']]]]);
     $this->postJson($this->url, ['display_name' => 'VK 2', 'icon' => UploadedFile::fake()->create('icon.pdf', 10, 'application/pdf')])->assertStatus(422);
-    $this->postJson($this->url, ['display_name' => 'VK 2', 'icon' => UploadedFile::fake()->create('icon.png', 6000, 'image/png')])->assertStatus(422);
+
+    // A valid square PNG over 5 MB (random pixels do not compress) hits the size limit, not the dimension ones.
+    $big = UploadedFile::fake()->createWithContent('big.png', pngBytes(2600, 2600, random: true));
+    expect($big->getSize())->toBeGreaterThan(5 * 1024 * 1024);
+    $this->postJson($this->url, ['display_name' => 'VK 2', 'icon' => $big])->assertStatus(422)->assertJsonPath('error.details.fields.icon.0', 'Файл больше 5 МБ.');
 
     // Nothing was made for a refused request.
     expect(AppClone::withTrashed()->count())->toBe(0)->and(Installation::query()->whereNotNull('app_clone_id')->count())->toBe(0);
+});
+
+it('refuses a small file of a huge picture before decoding it', function () {
+    // 16384 x 16384 would take about 1 GB to decode, yet this 1-bit PNG is a few dozen KB.
+    $bomb = UploadedFile::fake()->createWithContent('bomb.png', pngBytes(16384, 16384, bitDepth: 1));
+    expect($bomb->getSize())->toBeLessThan(5 * 1024 * 1024);
+
+    $this->postJson($this->url, ['display_name' => 'VK 2', 'icon' => $bomb])->assertStatus(422)
+        ->assertJsonPath('error.code', 'VALIDATION_FAILED')
+        ->assertJsonPath('error.details.fields.icon.0', 'Иконка слишком большая: нужно не больше 4096 px по стороне.');
+    // The limit itself still works.
+    $this->postJson($this->url, ['display_name' => 'VK 2', 'icon' => UploadedFile::fake()->createWithContent('edge.png', pngBytes(4097, 4097, bitDepth: 1))])->assertStatus(422);
+    $this->postJson($this->url, ['display_name' => 'VK 2', 'icon' => UploadedFile::fake()->createWithContent('ok.png', pngBytes(4096, 4096, bitDepth: 1))])->assertStatus(202);
+
+    expect(AppClone::withTrashed()->count())->toBe(1);
 });
 
 it('lists only this device\'s clones', function () {
@@ -343,10 +378,29 @@ it('shows clones_enabled on the app page for the calling device', function () {
     config(['storefront.clones.devices' => [$this->device->public_id]]);
     $this->getJson($url)->assertOk()->assertJsonPath('data.clones_enabled', true);
 
-    // Signed out, only the global switch counts.
+    // Signed out there is no device: only the global switch counts.
     forgetGuards();
-    $this->app['auth']->forgetGuards();
-    $this->getJson($url, ['Authorization' => ''])->assertOk();
+    $this->getJson($url)->assertOk()->assertJsonPath('data.clones_enabled', false);
+    config(['storefront.clones.enabled' => true]);
+    $this->getJson($url)->assertOk()->assertJsonPath('data.clones_enabled', true);
+});
+
+it('shows clones_enabled false for apps that cannot be cloned', function () {
+    $storefront = CatalogApp::factory()->create(['is_storefront' => true, 'visibility' => 'PUBLISHED']);
+    AppArtifact::factory()->for($storefront, 'app')->create(['status' => ArtifactStatus::Published]);
+    $this->getJson("/api/v1/apps/{$storefront->public_id}")->assertOk()->assertJsonPath('data.clones_enabled', false);
+
+    $this->getJson("/api/v1/apps/{$this->catalogApp->public_id}")->assertOk()->assertJsonPath('data.clones_enabled', true);
+    config(['storefront.signing.compat_shim.skip_bundle_ids' => ['com.ruappstore.*']]);
+    $this->getJson("/api/v1/apps/{$this->catalogApp->public_id}")->assertOk()->assertJsonPath('data.clones_enabled', false);
+});
+
+it('refuses an update that changes nothing', function () {
+    $clone = AppClone::factory()->create(['user_id' => $this->user->id, 'device_id' => $this->device->id, 'app_id' => $this->catalogApp->id, 'number' => 2, 'display_name' => 'VK Work']);
+
+    $this->patchJson("/api/v1/clones/{$clone->public_id}", [])->assertStatus(422)->assertJsonPath('error.code', 'VALIDATION_FAILED');
+    $this->patchJson("/api/v1/clones/{$clone->public_id}", ['reset_icon' => false])->assertOk();
+    expect($clone->refresh()->display_name)->toBe('VK Work');
 });
 
 it('serves clone responses that match the contract', function () {
