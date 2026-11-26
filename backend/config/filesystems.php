@@ -58,6 +58,11 @@ return [
             'endpoint' => env('AWS_ENDPOINT'),
             'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', true),
             'root' => env('ARTIFACTS_S3_ROOT', ''),
+            // Contabo answers SlowDown under load; back off and retry instead of failing the upload.
+            'retries' => ['mode' => 'adaptive', 'max_attempts' => (int) env('S3_MAX_ATTEMPTS', 8)],
+            // Multipart: the SDK default (5 MB parts, 3 at a time) reached ~1 MB/s on Contabo; 64 MB parts,
+            // 8 at a time, ~5 MB/s (measured 2026-11-21). Parts are read from the file, not buffered.
+            'options' => ['part_size' => 64 * 1024 * 1024, 'concurrency' => 8],
             'visibility' => 'private',
             'throw' => true,
             'report' => true,
@@ -81,6 +86,11 @@ return [
             'endpoint' => env('SIGNED_S3_ENDPOINT', env('AWS_ENDPOINT')),
             'use_path_style_endpoint' => true,
             'root' => env('SIGNED_S3_ROOT', ''),
+            // Contabo answers SlowDown under load; back off and retry instead of failing the upload.
+            'retries' => ['mode' => 'adaptive', 'max_attempts' => (int) env('S3_MAX_ATTEMPTS', 8)],
+            // Multipart: the SDK default (5 MB parts, 3 at a time) reached ~1 MB/s on Contabo; 64 MB parts,
+            // 8 at a time, ~5 MB/s (measured 2026-11-21). Parts are read from the file, not buffered.
+            'options' => ['part_size' => 64 * 1024 * 1024, 'concurrency' => 8],
             'visibility' => 'private',
             'throw' => true,
             'report' => true,
@@ -102,6 +112,11 @@ return [
             'endpoint' => env('AWS_ENDPOINT'),
             'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', true),
             'root' => env('ARTIFACTS_COLD_ROOT', ''),
+            // Contabo answers SlowDown under load; back off and retry instead of failing the upload.
+            'retries' => ['mode' => 'adaptive', 'max_attempts' => (int) env('S3_MAX_ATTEMPTS', 8)],
+            // Multipart: the SDK default (5 MB parts, 3 at a time) reached ~1 MB/s on Contabo; 64 MB parts,
+            // 8 at a time, ~5 MB/s (measured 2026-11-21). Parts are read from the file, not buffered.
+            'options' => ['part_size' => 64 * 1024 * 1024, 'concurrency' => 8],
             'visibility' => 'private',
             'throw' => true,
             'report' => true,

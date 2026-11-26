@@ -48,6 +48,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
@@ -190,6 +191,53 @@ it('retries a flaky object-storage write of the signed build', function () {
 
     expect($flaky->failures)->toBe(0)
         ->and(Storage::disk('signed')->exists('signed/'.SignedBuild::sole()->public_id.'.ipa'))->toBeTrue();
+});
+
+it('signs again when the build never reached object storage, instead of delivering nothing', function () {
+    runnerHeartbeat()->assertOk();
+    $token = $this->customer->createToken('ios')->plainTextToken;
+    $this->withToken($token)->postJson("/api/v1/apps/{$this->catalogApp->public_id}/prepare")->assertStatus(202);
+    forgetGuards();
+
+    $real = Storage::disk('signed');
+    Storage::set('signed', new class($real->getDriver(), $real->getAdapter(), $real->getConfig()) extends FilesystemAdapter
+    {
+        public function put($path, $contents, $options = [])
+        {
+            if (str_starts_with($path, 'signed/')) {
+                throw UnableToWriteFile::atLocation($path, 'SlowDown');
+            }
+
+            return parent::put($path, $contents, $options);
+        }
+    });
+
+    $lease = worker('POST', '/api/worker/v1/leases', '{}')->assertOk()->json('data');
+    $signed = signedIpa(SigningProfile::sole());
+    // The runner gets its answer before the write to object storage, which then fails every time.
+    worker('PUT', $lease['upload_path'], $signed)->assertCreated();
+    worker('POST', $lease['result_path'], json_encode(['status' => 'succeeded', 'sha256' => hash('sha256', $signed), 'report' => []]))->assertOk();
+
+    expect(SignedBuild::sole()->status)->toBe(SignedBuildStatus::SigningPending)
+        ->and(PipelineJob::where('type', SigningService::RUNNER_JOB_TYPE)->sole()->status)->toBe(PipelineJobStatus::Queued);
+});
+
+it('asks the runner to report again while its build is still on the way to object storage', function () {
+    runnerHeartbeat()->assertOk();
+    $token = $this->customer->createToken('ios')->plainTextToken;
+    $this->withToken($token)->postJson("/api/v1/apps/{$this->catalogApp->public_id}/prepare")->assertStatus(202);
+    forgetGuards();
+    config(['storefront.signing.upload_wait_seconds' => 0]);
+
+    $lease = worker('POST', '/api/worker/v1/leases', '{}')->assertOk()->json('data');
+    $signed = signedIpa(SigningProfile::sole());
+    $build = SignedBuild::sole();
+    Cache::put(SigningService::uploadStateKey($build), 'pending', 60);
+
+    // 503, never 409: the runner takes a 409 for "already recorded" and stops reporting.
+    worker('POST', $lease['result_path'], json_encode(['status' => 'succeeded', 'sha256' => hash('sha256', $signed), 'report' => []]))
+        ->assertStatus(503)->assertJsonPath('error.code', 'SERVICE_UNAVAILABLE');
+    expect($build->refresh()->status)->toBe(SignedBuildStatus::Signing);
 });
 
 it('installs a published app on a registered iPhone through the whole flow', function () {
@@ -475,7 +523,7 @@ it('never hands out a manifest or IPA for tampered links, other devices or withd
     $url = html_entity_decode($match[1]);
 
     $this->get($url.'x')->assertForbidden();
-    $this->travel(11)->minutes();
+    $this->travel(InstallationService::DOWNLOAD_MINUTES + 1)->minutes();
     $this->get($url)->assertForbidden();
     $this->travelBack();
     expect(AuditLog::where('action', 'installation.download_rejected')->count())->toBe(2);
@@ -593,6 +641,59 @@ it('lets the customer start over when the signed build of a ready installation i
         ->assertJsonPath('data.status', 'PREPARING');
     expect(SignedBuild::count())->toBe(2)
         ->and(Installation::count())->toBe(2);
+});
+
+it('keeps the IPA link valid while iOS retries a download it paused behind another app', function () {
+    runnerHeartbeat();
+    Sanctum::actingAs($this->customer);
+    $installation = $this->postJson("/api/v1/apps/{$this->catalogApp->public_id}/prepare")->json('data');
+    runnerSigns($this);
+    $link = $this->postJson("/api/v1/installations/{$installation['id']}/authorize")->assertOk()->json('data');
+    forgetGuards();
+    $manifest = $this->get($link['manifest_url'])->assertOk()->getContent();
+    preg_match('#<string>(http[^<]+/downloads/installations/[^<]+)</string>#', $manifest, $match);
+
+    // iOS downloads one app at a time and retries the queued ones about once a minute.
+    $this->travel(30)->minutes();
+    $this->get(html_entity_decode($match[1]))->assertOk();
+});
+
+it('does not count the HEAD iOS sends before a download as a delivery', function () {
+    runnerHeartbeat();
+    Sanctum::actingAs($this->customer);
+    $installation = $this->postJson("/api/v1/apps/{$this->catalogApp->public_id}/prepare")->json('data');
+    runnerSigns($this);
+    $link = $this->postJson("/api/v1/installations/{$installation['id']}/authorize")->assertOk()->json('data');
+    forgetGuards();
+    $manifest = $this->get($link['manifest_url'])->assertOk()->getContent();
+    preg_match('#<string>(http[^<]+/downloads/installations/[^<]+)</string>#', $manifest, $match);
+
+    $this->call('HEAD', html_entity_decode($match[1]))->assertOk()->assertHeader('Accept-Ranges', 'bytes');
+    app()->terminate();
+
+    // The IPA has not been sent: the customer can still ask for a new link.
+    expect(Installation::sole()->status)->toBe(InstallationStatus::ManifestFetched);
+    Sanctum::actingAs($this->customer);
+    $this->postJson("/api/v1/installations/{$installation['id']}/authorize")->assertOk();
+});
+
+it('finishes a running download after the app asked for a new install link', function () {
+    runnerHeartbeat();
+    Sanctum::actingAs($this->customer);
+    $installation = $this->postJson("/api/v1/apps/{$this->catalogApp->public_id}/prepare")->json('data');
+    runnerSigns($this);
+    $link = $this->postJson("/api/v1/installations/{$installation['id']}/authorize")->assertOk()->json('data');
+    forgetGuards();
+    $manifest = $this->get($link['manifest_url'])->assertOk()->getContent();
+    preg_match('#<string>(http[^<]+/downloads/installations/[^<]+)</string>#', $manifest, $match);
+
+    // The app re-authorizes (a second tap, a refresh) while iOS is still fetching the IPA.
+    Sanctum::actingAs($this->customer);
+    $this->postJson("/api/v1/installations/{$installation['id']}/authorize")->assertOk();
+    forgetGuards();
+
+    $this->get(html_entity_decode($match[1]))->assertOk();
+    expect(Installation::sole()->status)->toBe(InstallationStatus::Delivered);
 });
 
 it('keeps jobs queued while no runner is online and finishes after restart without signing twice', function () {
@@ -904,6 +1005,27 @@ it('runs a preparation again after its queue worker was killed mid-attempt', fun
     expect($job->status)->toBe(PipelineJobStatus::Succeeded)
         ->and($job->attempt)->toBe(2)
         ->and($job->attempts()->orderBy('id')->pluck('result_code')->all())->toBe(['ERROR', 'SUBJECT_MISSING']);
+});
+
+it('fails a preparation for good when the queue stops retrying it, instead of leaving it queued', function () {
+    $jobs = app(PipelineJobService::class);
+    $job = $jobs->create(PrepareSigningJob::TYPE, 'postponed-prepare', $this->customer);
+    // Postponed (Apple 5xx) as often as the queue allows: QUEUED, with retries left on paper.
+    $attempt = $jobs->start($job, 'queue:a');
+    $jobs->postpone($job, $attempt, new \App\Services\Pipeline\RetryLater('App Store Connect error', 60));
+    expect($job->fresh()->status)->toBe(PipelineJobStatus::Queued);
+
+    (new PrepareSigningJob($job->id))->failed(new \Illuminate\Queue\MaxAttemptsExceededException('attempted too many times'));
+
+    $job->refresh();
+    expect($job->status)->toBe(PipelineJobStatus::FailedPermanent)
+        ->and($job->attempts()->latest('id')->first()->result_code)->toBe('ERROR');
+
+    // A job that already finished is left as it is.
+    $done = $jobs->create(PrepareSigningJob::TYPE, 'finished-prepare', $this->customer);
+    $jobs->succeed($done, $jobs->start($done, 'queue:a'), 'QUEUED_FOR_RUNNER');
+    (new PrepareSigningJob($done->id))->failed(null);
+    expect($done->fresh()->status)->toBe(PipelineJobStatus::Succeeded);
 });
 
 it('prepares a complete build from the app page and reuses it when the customer installs', function () {
@@ -1350,6 +1472,25 @@ describe('builds shared by the Apple team', function () {
             ->and($installations->authorize($again, $second, null)['install_url'])->toStartWith('itms-services://');
     });
 
+    it('signs a Yaqin relay-hook app per device, never shared, so its relay can match a subscription', function () {
+        // The test artifact's bundle is com.example.demo; treat it as the Yaqin relay hook.
+        config(['storefront.signing.relay_hook.yaqin_bundle_ids' => ['com.example.demo']]);
+        runnerHeartbeat()->assertOk();
+        $second = teamDevice($this, '00008140-0000000000000A10');
+        $installations = app(InstallationService::class);
+
+        $installations->prepare($this->customer, $this->device, $this->catalogApp);
+        $build = signNextLease();
+        // Per device: this build carries only this device's UDID, so the relay can read it and tie
+        // the install to a subscription; a second device needs its own build, not this one.
+        expect($build->isShared())->toBeFalse()
+            ->and($build->device_id)->toBe($this->device->id)
+            ->and($build->profile->covers($second))->toBeFalse();
+
+        $again = $installations->prepare($this->customer, $second, $this->catalogApp);
+        expect($again->signed_build_id)->not->toBe($build->id);
+    });
+
     it('signs again for a device that joined later, and the older build keeps serving its devices', function () {
         runnerHeartbeat()->assertOk();
         $installations = app(InstallationService::class);
@@ -1562,6 +1703,12 @@ it('keeps a delta build as a pack and delivers the composed IPA, with ranges', f
     expect($this->get($downloadUrl, ['Range' => 'bytes=10-99'])->streamedContent())->toBe(substr($ipa, 10, 90));
     expect($this->get($downloadUrl, ['Range' => 'bytes=-40'])->streamedContent())->toBe(substr($ipa, -40));
     $this->get($downloadUrl, ['Range' => "bytes={$size}-"])->assertStatus(416);
+
+    // HEAD answers from the recorded size alone: iOS gives up on a HEAD that waits for the original to be
+    // fetched and the IPA planned, and then never starts the download.
+    Storage::disk('artifacts')->delete($this->artifact->storage_path);
+    $this->call('HEAD', $downloadUrl)->assertOk()->assertHeader('Content-Length', (string) $size)->assertHeader('Accept-Ranges', 'bytes');
+    $this->call('HEAD', $downloadUrl, server: ['HTTP_RANGE' => 'bytes=10-99'])->assertStatus(206)->assertHeader('Content-Range', "bytes 10-99/{$size}");
     app()->terminate();
 });
 

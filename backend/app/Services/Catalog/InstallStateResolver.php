@@ -26,8 +26,11 @@ class InstallStateResolver
     /** @var array<int, Device|null> Per-request cache keyed by user ID. */
     private array $devices = [];
 
-    /** @var array<int, bool> Per-request cache keyed by user ID. */
+    /** @var array<string, bool> Per-request cache keyed by user and device ID. */
     private array $subscribed = [];
+
+    /** @var array<int, bool> Per-request cache keyed by user ID: access with no iPhone connected. */
+    private array $accountAccess = [];
 
     public function __construct(private readonly CurrentDevice $currentDevice) {}
 
@@ -48,7 +51,7 @@ class InstallStateResolver
         // the button, where the app (1.7+) turns this reason into «Продлить», not a failed install.
         $device = $this->device($user);
         // No iPhone connected: renewal first when the account has no access at all.
-        if ($device === null ? ! ($user->isStaff() || $user->activeSubscription()->exists()) : ! $this->subscribed($user, $device)) {
+        if ($device === null ? ! ($this->accountAccess[$user->id] ??= $user->isStaff() || $user->activeSubscription()->exists()) : ! $this->subscribed($user, $device)) {
             return $this->state(InstallStateStatus::NotEligible, ErrorCode::SubscriptionRequired);
         }
 

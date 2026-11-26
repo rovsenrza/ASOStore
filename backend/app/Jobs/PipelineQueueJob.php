@@ -88,6 +88,19 @@ abstract class PipelineQueueJob implements ShouldBeUnique, ShouldQueue
     }
 
     /**
+     * Laravel stopped retrying (MaxAttemptsExceeded after $tries postponements, say): the pipeline
+     * job and its subject must not stay waiting for a run that will never come.
+     */
+    public function failed(?Throwable $exception): void
+    {
+        $job = PipelineJob::query()->find($this->pipelineJobId);
+        $error = $exception ?? new RuntimeException('The queue gave up on the job.');
+        if ($job !== null && app(PipelineJobService::class)->abandon($job, $error)) {
+            $this->failedPermanently($job, $error);
+        }
+    }
+
+    /**
      * Hook for subject clean-up once no retries are left.
      */
     protected function failedPermanently(PipelineJob $job, Throwable $error): void {}

@@ -206,8 +206,18 @@ static void PostStartupDiag(void) {
     DiagPost(@"proxy_applied", ForcedProxy() ? @"forced" : @"build_failed");
 }
 
+// Our pipeline injects this dylib into the app's extensions too (zsign -P) so the compat shim that
+// rides alongside it can remap App Groups there. The relay's own hooks (MTProxy forcing, connection
+// diagnostics) are for the container app only and would be wrong in a Siri/Share/Notification
+// extension. Bail out there and let the shim do its work, exactly like VKRelay.
+static BOOL TGRunningInAppExtension(void) {
+    return [[[NSBundle mainBundle] bundlePath] hasSuffix:@".appex"]
+        || [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSExtension"] != nil;
+}
+
 __attribute__((constructor))
 static void TGRelayInit(void) {
+    if (TGRunningInAppExtension()) return;
     gLogQ = dispatch_queue_create("tgrelay.log", DISPATCH_QUEUE_SERIAL);
     gUDID = ReadProvisionedUDID();
     TGLog(@"init (udid=%@)", gUDID ?: @"(multi/none)");

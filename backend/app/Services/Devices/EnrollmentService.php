@@ -96,8 +96,29 @@ class EnrollmentService
             }
 
             $hash = $this->hasher->hash($udid);
-            if (Device::query()->where('udid_hash', $hash)->where('user_id', '!=', $user->id)->exists()) {
-                throw new ApiException(ErrorCode::DeviceOwnedElsewhere);
+            // Self-heal the common re-registration case: the customer opened a NEW account (new email)
+            // but the phone is still tied to an OLD account. If the old account has NO active
+            // subscription (abandoned), move the device — its registrations, cert and installs are all
+            // device-scoped, so they follow it — to the enrolling (paying) account instead of blocking
+            // with DEVICE_OWNED_ELSEWHERE. Never take a device from an account that still has an active
+            // subscription.
+            $elsewhere = Device::query()->where('udid_hash', $hash)->where('user_id', '!=', $user->id)->first();
+            if ($elsewhere !== null) {
+                $oldOwnerActive = \Illuminate\Support\Facades\DB::table('subscriptions')
+                    ->where('user_id', $elsewhere->user_id)->where('status', 'ACTIVE')
+                    ->where('ends_at', '>', now())->exists();
+                if ($oldOwnerActive) {
+                    throw new ApiException(ErrorCode::DeviceOwnedElsewhere);
+                }
+                $fromUser = $elsewhere->user_id;
+                $elsewhere->forceFill(['user_id' => $user->id])->save();
+                // Cover the moved device by the enrolling account's active subscription.
+                \Illuminate\Support\Facades\DB::table('subscriptions')
+                    ->where('user_id', $user->id)->where('status', 'ACTIVE')->where('ends_at', '>', now())
+                    ->orderByDesc('ends_at')->limit(1)->update(['device_id' => $elsewhere->id, 'updated_at' => now()]);
+                $this->audit->record('device.claimed_from_inactive', $elsewhere, after: [
+                    'from_user' => $fromUser, 'to_user' => $user->id,
+                ], actor: Actor::system('enrollment'));
             }
 
             $device = Device::query()->where('user_id', $user->id)->where('udid_hash', $hash)->first();

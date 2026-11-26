@@ -17,6 +17,12 @@ class TelegramApiException extends RuntimeException
         return $this->getCode() === 403;
     }
 
+    /** Telegram will not show a widget in this chat. */
+    public function isWidgetNotAllowed(): bool
+    {
+        return str_contains($this->getMessage(), 'WIDGET_NOT_ALLOWED');
+    }
+
     public function isNotModified(): bool
     {
         return str_contains($this->getMessage(), 'message is not modified');

@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\ExternalCertificate;
+use App\Services\InstantCerts\AppleOcsp;
 use App\Services\InstantCerts\InstantCertificates;
 use App\Services\InstantCerts\NekooClient;
 use App\Services\TelegramStore\Bot\Messenger;
@@ -18,6 +19,10 @@ use Throwable;
  * (twice in a row, an hour apart, each confirmed by a second full request) is marked so and the admins hear about it in the bot (nothing is bought again on its own: the
  * admin decides, e.g. `instant-certs:manage provision <email>`). Also warns when the prepaid
  * reseller balance runs low, since new instant customers would then be stuck.
+ *
+ * A certificate the reseller no longer lists at all is not taken for revoked: Apple (OCSP) decides.
+ * On 2026-11-19/20 the reseller dropped eleven certificates from its answers and they were all
+ * blocked here, while Apple still answered "good" for each of them.
  */
 class InstantCertsCheckCommand extends Command
 {
@@ -25,7 +30,7 @@ class InstantCertsCheckCommand extends Command
 
     protected $description = 'Check instant certificates at the reseller and warn admins about revoked ones and a low balance';
 
-    public function handle(InstantCertificates $instant, NekooClient $api, Messenger $messenger): int
+    public function handle(InstantCertificates $instant, NekooClient $api, Messenger $messenger, AppleOcsp $ocsp): int
     {
         if (! $instant->enabled()) {
             return self::SUCCESS;
@@ -55,6 +60,22 @@ class InstantCertsCheckCommand extends Command
                 continue;
             }
             $strikeKey = "instant-certs:strike:{$certificate->id}";
+            if ($state === 'MISSING') {
+                $apple = $ocsp->status($certificate);
+                if ($apple !== AppleOcsp::REVOKED) {
+                    // Still valid as far as Apple knows: the customer keeps installing. The admins
+                    // hear once a week, since the reseller's warranty may no longer cover it.
+                    Log::warning('instant_cert.reseller_missing', ['certificate' => $certificate->id, 'device' => $device->id, 'apple' => $apple]);
+                    Cache::forget($strikeKey);
+                    $certificate->forceFill(['checked_at' => now()])->save();
+                    if (Cache::add("instant-certs:missing-alert:{$certificate->id}", true, now()->addDays(7))) {
+                        $messenger->notifyAdmins(new Screen(self::missingText($certificate, $apple)));
+                    }
+
+                    continue;
+                }
+                $state = 'REVOKED';
+            }
             if ($state === 'ACTIVE') {
                 Cache::forget($strikeKey);
                 $certificate->forceFill(['checked_at' => now()])->save();
@@ -93,14 +114,15 @@ class InstantCertsCheckCommand extends Command
     }
 
     /**
-     * @return array{0: string, 1: array<string, mixed>|null} ACTIVE | REVOKED | EXPIRED and the reseller's row
+     * @return array{0: string, 1: array<string, mixed>|null} ACTIVE | REVOKED | EXPIRED | MISSING (not listed) and the reseller's row
      */
     private function stateAtReseller(NekooClient $api, string $udid, ExternalCertificate $certificate, bool $light): array
     {
         $found = collect($api->certificates($udid, $light))
             ->first(fn (array $row) => (string) ($row['id'] ?? '') === (string) $certificate->provider_certificate_id);
         $state = match (true) {
-            $found === null, ($found['status'] ?? null) === 'revoked', ($found['provision_valid'] ?? true) === false => 'REVOKED',
+            $found === null => 'MISSING',
+            ($found['status'] ?? null) === 'revoked', ($found['provision_valid'] ?? true) === false => 'REVOKED',
             ($found['status'] ?? null) === 'expired', ($found['expired'] ?? false) === true => 'EXPIRED',
             default => 'ACTIVE',
         };
@@ -111,6 +133,19 @@ class InstantCertsCheckCommand extends Command
     private function retryDelaySeconds(): int
     {
         return app()->runningUnitTests() ? 0 : 10;
+    }
+
+    /** The reseller no longer lists the certificate, but Apple has not revoked it. */
+    public static function missingText(ExternalCertificate $certificate, string $apple): string
+    {
+        $device = $certificate->device;
+        $user = $device?->user;
+
+        return 'ℹ️ <b>Продавец больше не показывает мгновенный сертификат</b>'."\n\n"
+            .'Аккаунт: '.e((string) ($user->email ?? '—')).($user ? ' (user #'.$user->id.')' : '').', device #'.($device->id ?? '?')."\n"
+            .'Сертификат: <code>'.e($certificate->common_name ?? '—').'</code>, ID у продавца <code>'.e((string) ($certificate->provider_certificate_id ?? '—')).'</code>'."\n"
+            .'Apple: '.($apple === AppleOcsp::GOOD ? 'сертификат действует' : 'не ответил')."\n\n"
+            .'Сертификат оставлен рабочим, установки продолжаются. Гарантия продавца на него может больше не действовать.';
     }
 
     /**

@@ -548,8 +548,21 @@ public struct Signer: Sendable {
         guard var info = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), options: [], format: &format) as? [String: Any] else {
             throw RunnerError.job(code: "INFO_PLIST_INVALID", message: "\(bundle.lastPathComponent)/Info.plist is not a dictionary", retryable: false)
         }
-        guard info["CFBundleIdentifier"] as? String != identifier else { return }
+        let previous = info["CFBundleIdentifier"] as? String
+        guard previous != identifier else { return }
         info["CFBundleIdentifier"] = identifier
+        // Some extensions name their URL scheme after their own bundle ID and refuse to run when the
+        // two no longer match — the Avito home-screen widget fatalErrors in DeepLinkSchemeProvider
+        // (SIGTRAP on every team) because its CFBundleURLName is still the vendor ID after re-sign.
+        // Rewrite any URL-type name that was exactly the old bundle ID to the new one.
+        if let old = previous, var urlTypes = info["CFBundleURLTypes"] as? [[String: Any]] {
+            var changed = false
+            for index in urlTypes.indices where urlTypes[index]["CFBundleURLName"] as? String == old {
+                urlTypes[index]["CFBundleURLName"] = identifier
+                changed = true
+            }
+            if changed { info["CFBundleURLTypes"] = urlTypes }
+        }
         try PropertyListSerialization.data(fromPropertyList: info, format: format, options: 0).write(to: file)
     }
 

@@ -110,28 +110,63 @@ static NSURL *RSPrivateGroupContainer(NSString *group) {
     return [NSURL fileURLWithPath:path isDirectory:YES];
 }
 
+// Is this URL a directory we can actually write into? iOS 13–25 returns nil for a group the
+// signature does not hold, but iOS 26/27 hands back a NON-nil URL that points nowhere writable
+// (the per-process container was never created for an unentitled group). Trusting that URL makes
+// the app's own `try! Realm(...)` / database open throw — the АЗС Газпромнефть (BakBonus) and
+// similar launch crashes. Probe once per path so a repeated lookup costs nothing.
+static BOOL RSUsableContainer(NSURL *url) {
+    if (url == nil) return NO;
+    NSString *path = url.path;
+    if (path.length == 0) return NO;
+    static NSMutableSet<NSString *> *good;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ good = [NSMutableSet set]; });
+    @synchronized (good) {
+        if ([good containsObject:path]) return YES;
+    }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL]) {
+        return NO;
+    }
+    NSString *probe = [path stringByAppendingPathComponent:@".rustore-probe"];
+    if (![[NSData data] writeToFile:probe atomically:YES]) {
+        return NO;
+    }
+    [fm removeItemAtPath:probe error:NULL];
+    @synchronized (good) { [good addObject:path]; }
+    return YES;
+}
+
+// Give the app's own code a working container for whatever App Group id it asks for, read from
+// the identity it was actually granted — so no per-user App Group has to be created at Apple
+// (the portal step is not needed). This is diyorde's own method (sideloadFixerLol.dylib hooks the
+// same call and returns a folder in the app's sandbox): the app launches and its own login /
+// database work. The one case we must not break is a group genuinely ours (a real provisioned
+// group, where iOS returns the true shared container that the app's extensions signed the same way
+// also see) — that is returned untouched.
 static NSURL *rs_containerURL(id self, SEL _cmd, NSString *group) {
+    if (group == nil) return orig_containerURL(self, _cmd, group);
     NSURL *url = orig_containerURL(self, _cmd, group);
-    if (url != nil || group == nil) return url;
-    if (gPrimaryGroup == nil) {
-        NSURL *local = RSPrivateGroupContainer(group);
-        RSLog(@"container for %@ -> private %@", group, local.path);
-        return local;
+    // Genuinely ours: the OS answer is the real shared container (or a real nil). Trust it.
+    if ([gRealGroups containsObject:group]) return url;
+    // A foreign / vendor-original group. Only hand back the OS result when it is a container we can
+    // actually use; otherwise it is the iOS 26/27 non-nil-but-dead URL that would crash the app.
+    if (RSUsableContainer(url)) return url;
+    // Map to our one real group's container when we hold one — that container IS shared with the
+    // app's extensions, so this preserves app↔extension sharing wherever a group is provisioned.
+    if (gPrimaryGroup != nil && ![gPrimaryGroup isEqualToString:group]) {
+        NSURL *mapped = orig_containerURL(self, _cmd, gPrimaryGroup);
+        if (RSUsableContainer(mapped)) {
+            RSLog(@"container for %@ -> primary %@", group, mapped.path);
+            return mapped;
+        }
     }
-    if ([gRealGroups containsObject:group]) return url; // genuinely ours; nil is real
-    NSURL *mapped = orig_containerURL(self, _cmd, gPrimaryGroup);
-    if (mapped != nil) {
-        RSLog(@"container for %@ -> %@", group, mapped.path);
-        return mapped;
-    }
-    // Our primary group has no container either — it was named in the entitlement but never
-    // provisioned at Apple (e.g. the portal step was skipped), so iOS returns nil for it too.
-    // A nil here crashes an extension that force-unwraps the container (the Avito widget's SIGTRAP),
-    // so fall back to a private per-process container: the app and its extensions open, each with
-    // its own folder. Nothing is shared between them until the group is really provisioned, but
-    // nothing crashes.
+    // No usable provisioned group at all: give a private writable folder under the app, laid out
+    // like a real group container, so the app still launches (diyorde-style). Extensions get their
+    // own; data is not shared with them until a real group is provisioned, but nothing crashes.
     NSURL *local = RSPrivateGroupContainer(group);
-    RSLog(@"container for %@ -> private (primary unprovisioned) %@", group, local.path);
+    RSLog(@"container for %@ -> private %@", group, local.path);
     return local;
 }
 

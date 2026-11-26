@@ -13,6 +13,7 @@ use App\Services\TelegramStore\RenewalAccounts;
 use App\Services\TelegramStore\StoreSettings;
 use App\Services\TelegramStore\TelegramApi;
 use App\Services\TelegramStore\TelegramApiException;
+use Illuminate\Support\Facades\Cache;
 use Throwable;
 
 /**
@@ -72,9 +73,15 @@ class Widgets
         return self::$html ??= trim((string) file_get_contents(resource_path('telegram-widgets/app.min.html')));
     }
 
+    /** How long a chat Telegram refused a widget for gets plain messages without asking again. */
+    private const REFUSED_TTL = 86400;
+
     /** Sends a new widget message showing $state; null if Telegram refused it. */
     public function send(int $chatId, array $state): ?int
     {
+        if (Cache::has(self::refusedKey($chatId))) {
+            return null;
+        }
         [$chat, $public] = self::parts($state);
         try {
             return $this->api->sendWidget($chatId, self::html(), $chat, $public)['message_id'] ?? null;
@@ -82,10 +89,22 @@ class Widgets
             if ($exception->isUnreachable()) {
                 throw $exception;
             }
+            // The chat cannot show widgets (its client or settings): this answer never changes on a
+            // retry, so stop asking for a day instead of failing (and logging) on every screen.
+            if ($exception->isWidgetNotAllowed()) {
+                Cache::put(self::refusedKey($chatId), true, self::REFUSED_TTL);
+
+                return null;
+            }
             report($exception);
 
             return null;
         }
+    }
+
+    private static function refusedKey(int $chatId): string
+    {
+        return "telegram-store:widget-refused:{$chatId}";
     }
 
     /** Puts $state into an existing widget message. */

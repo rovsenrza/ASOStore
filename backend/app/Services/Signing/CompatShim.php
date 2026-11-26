@@ -657,18 +657,18 @@ class CompatShim
      * land in different containers and never share: a VPN's packet-tunnel reads the config the app wrote,
      * and VK hands voice/photo/video/music attachments between the app and its Share/Broadcast extensions
      * through `group.com.vk.*`. So this is true when the plain shim is injected AND an extension shares an
-     * App Group. The only other dylib allowed alongside it is VKRelay, which no-ops in an extension
-     * (VKRelayInit returns early there); the MAX/TG/VTB hooks do not guard themselves, so an app carrying
-     * one of them is still kept out of its extensions.
+     * App Group. The only other dylibs allowed alongside it are relays that no-op in an extension
+     * (VKRelay, AvitoRelay and TGRelay return early when the bundle is an .appex); the MAX/VTB hooks
+     * do not guard themselves yet, so an app carrying one of them is still kept out of its extensions.
      */
     public function injectsIntoExtensions(AppArtifact $artifact): bool
     {
         $names = array_column($this->dylibsFor($artifact), 'name');
         // The shim must reach the extensions so their App-Group lookups are mapped the same way the
-        // main app's are. The relay dylibs (VK/Avito) ride on the main binary only and are harmless
-        // in the set, so they do not disqualify the extension injection.
+        // main app's are. The listed relay dylibs ride on the main binary only and no-op in an
+        // extension (so zsign -P injecting them there is harmless), so they do not disqualify it.
         if (! in_array(self::NAME, $names, true)
-            || array_diff($names, [self::NAME, self::VK_RELAY_NAME, self::AVITO_RELAY_NAME]) !== []) {
+            || array_diff($names, [self::NAME, self::VK_RELAY_NAME, self::AVITO_RELAY_NAME, self::TG_RELAY_NAME]) !== []) {
             return false;
         }
         foreach ($artifact->inspection['nested_bundles'] ?? [] as $nested) {

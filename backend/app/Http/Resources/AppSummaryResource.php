@@ -50,10 +50,25 @@ class AppSummaryResource extends JsonResource
                 'released_at' => $this->latestVersion->released_at?->toIso8601ZuluString(),
                 'size_bytes' => $this->publishedArtifact?->size_bytes,
             ] : null,
-            'install_state' => app(InstallStateResolver::class)->resolve(
+            'install_state' => self::resolver($request)->resolve(
                 $this->resource,
                 $user instanceof User ? $user : null,
             ),
         ];
+    }
+
+    /**
+     * One resolver per request: its device and access lookups are then made once for a whole list
+     * (the feed resolved ~150 cards with a subscription query each), and never outlive the request.
+     */
+    private static function resolver(Request $request): InstallStateResolver
+    {
+        $resolver = $request->attributes->get(InstallStateResolver::class);
+        if (! $resolver instanceof InstallStateResolver) {
+            $resolver = app(InstallStateResolver::class);
+            $request->attributes->set(InstallStateResolver::class, $resolver);
+        }
+
+        return $resolver;
     }
 }

@@ -95,6 +95,12 @@ class InstallDeliveryController extends Controller
             ]);
         }
 
+        // HEAD (iOS sends one before every download) is answered from the recorded size: it must not
+        // count as a started or completed download, and must not wait for storage, hashing or planning.
+        if ($request->isMethod('HEAD')) {
+            return new SymfonyResponse('', ...self::fileHeaders($size, $start, $end, $model->app->slug.'.ipa'));
+        }
+
         if ($start === 0) {
             $this->installations->downloadStarted($model, $request);
         }
@@ -132,6 +138,7 @@ class InstallDeliveryController extends Controller
      */
     private function streamDelta(Request $request, SignedBuild $build, FilesystemAdapter $signed, string $relative, int $size, int $start, int $end, string $filename): SymfonyResponse
     {
+        [$status, $headers] = self::fileHeaders($size, $start, $end, $filename);
         $artifact = $build->artifact;
         app(\App\Services\Artifacts\ColdStorage::class)->ensureLocal($artifact);
         $base = Storage::disk($artifact->storage_disk);
@@ -169,24 +176,6 @@ class InstallDeliveryController extends Controller
             return new SymfonyResponse('', 503, ['Retry-After' => '30', 'Cache-Control' => 'private, no-store']);
         }
 
-        $partial = $start > 0 || $end < $size - 1;
-        $headers = [
-            'Content-Type' => 'application/octet-stream',
-            'Cache-Control' => 'private, no-store',
-            'Accept-Ranges' => 'bytes',
-            'Content-Length' => (string) ($end - $start + 1),
-            'Content-Disposition' => HeaderUtils::makeDisposition('attachment', $filename),
-        ];
-        if ($partial) {
-            $headers['Content-Range'] = "bytes {$start}-{$end}/{$size}";
-        }
-        $status = $partial ? 206 : 200;
-        if ($request->isMethod('HEAD')) {
-            $copy?->release();
-
-            return new SymfonyResponse('', $status, $headers);
-        }
-
         return new StreamedResponse(function () use ($plan, $basePath, $packPath, $corePath, $start, $end, $copy) {
             // A client that hangs up would otherwise abort PHP mid-echo and skip `finally`, leaving the
             // temporary pack copy behind; keep running so the alive check ends the loop and we clean up.
@@ -203,6 +192,28 @@ class InstallDeliveryController extends Controller
                 $copy?->release();
             }
         }, $status, $headers);
+    }
+
+    /**
+     * Status and headers for bytes $start..$end of a $size-byte IPA: 206 with Content-Range when partial.
+     *
+     * @return array{0: int, 1: array<string, string>}
+     */
+    private static function fileHeaders(int $size, int $start, int $end, string $filename): array
+    {
+        $partial = $start > 0 || $end < $size - 1;
+        $headers = [
+            'Content-Type' => 'application/octet-stream',
+            'Cache-Control' => 'private, no-store',
+            'Accept-Ranges' => 'bytes',
+            'Content-Length' => (string) ($end - $start + 1),
+            'Content-Disposition' => HeaderUtils::makeDisposition('attachment', $filename),
+        ];
+        if ($partial) {
+            $headers['Content-Range'] = "bytes {$start}-{$end}/{$size}";
+        }
+
+        return [$partial ? 206 : 200, $headers];
     }
 
     /**

@@ -5,6 +5,7 @@ use App\Enums\RoleSlug;
 use App\Models\AppleTeam;
 use App\Models\Device;
 use App\Models\ExternalCertificate;
+use App\Services\InstantCerts\AppleOcsp;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 
@@ -14,9 +15,24 @@ beforeEach(function () {
         'telegram_store.token' => 'test-token', 'telegram_store.admin_ids' => ['1000'], 'telegram_store.welcome_banner' => '',
     ]);
     $this->status = 'signed';
+    $this->listed = true;
     $this->balance = 40;
+    $this->apple = AppleOcsp::GOOD;
+    $this->app->instance(AppleOcsp::class, new class($this) extends AppleOcsp
+    {
+        public function __construct(private object $test) {}
+
+        public function status(ExternalCertificate $certificate): string
+        {
+            return $this->test->apple;
+        }
+    });
     Http::fake(function (Request $request) {
         if (str_contains($request->url(), 'reseller.test/api/v1/certificate')) {
+            if (! $this->listed) {
+                return Http::response(['ok' => false, 'error' => 'not_found'], 404);
+            }
+
             return Http::response(['ok' => true, 'certificates' => [['id' => 'C1', 'status' => $this->status, 'provision_valid' => $this->status === 'signed', 'expired' => false]]]);
         }
         if (str_contains($request->url(), 'reseller.test/api/v1/me')) {
@@ -79,4 +95,28 @@ it('warns the admins once about a low reseller balance', function () {
     $this->cert->forceFill(['checked_at' => null])->save();
     $this->artisan('instant-certs:check')->assertSuccessful();
     expect(($this->adminTexts)()->filter(fn ($text) => str_contains($text, 'Баланс продавца'))->count())->toBe(1);
+});
+
+it('keeps a certificate the reseller stops listing while Apple has not revoked it', function () {
+    $this->listed = false;
+    foreach ([1, 2, 3] as $hour) {
+        $this->cert->refresh()->forceFill(['checked_at' => null])->save();
+        $this->artisan('instant-certs:check')->assertSuccessful();
+    }
+
+    expect($this->cert->refresh()->status)->toBe('ACTIVE')
+        ->and(($this->adminTexts)())->toHaveCount(1)
+        ->and(($this->adminTexts)()->first())->toContain('больше не показывает')->toContain('сертификат действует');
+});
+
+it('blocks a certificate the reseller stops listing once Apple revoked it', function () {
+    $this->listed = false;
+    $this->apple = AppleOcsp::REVOKED;
+    foreach ([1, 2] as $hour) {
+        $this->cert->refresh()->forceFill(['checked_at' => null])->save();
+        $this->artisan('instant-certs:check')->assertSuccessful();
+    }
+
+    expect($this->cert->refresh()->status)->toBe('REVOKED')
+        ->and(($this->adminTexts)()->implode(' '))->toContain('сертификат отозван');
 });

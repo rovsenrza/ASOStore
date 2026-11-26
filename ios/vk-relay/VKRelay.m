@@ -38,6 +38,22 @@ static void RSDiag(NSString *event);   // diagnostic beacon (defined below), usa
 // keep-bundle-id shim, which rewrites NSBundle.bundleIdentifier to the vendor id). Shared by both
 // builds. Mirrors RuStoreCompat's RSEntitlement.
 static NSString *RealBundleId(void) {
+    // Most reliable source: the on-disk Info.plist CFBundleIdentifier = the actual code-signed bundle
+    // (our-team com.ruappstore.tg… AND external app.<reseller>.aNNN). This bypasses the keep-bundle-id
+    // shim's NSBundle spoof (it hooks the accessor, not the file) AND a reseller WILDCARD entitlement
+    // (SecTaskCopyValueForEntitlement("application-identifier") can be "TEAMID.*", which strips to "*").
+    // Needed so notification authorization + local banners scope to the real installed app so iOS shows
+    // the prompt and creates its Settings → Notifications record.
+    @try {
+        NSString *bp = [[NSBundle mainBundle] bundlePath];
+        NSString *pp = bp ? [bp stringByAppendingPathComponent:@"Info.plist"] : nil;
+        NSData *d = pp ? [NSData dataWithContentsOfFile:pp] : nil;
+        if (d) {
+            id plist = [NSPropertyListSerialization propertyListWithData:d options:0 format:NULL error:nil];
+            id bid = [plist isKindOfClass:NSDictionary.class] ? plist[@"CFBundleIdentifier"] : nil;
+            if ([bid isKindOfClass:NSString.class] && [(NSString *)bid length]) return bid;
+        }
+    } @catch (__unused id e) {}
     NSString *fallback = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
     typedef struct __SecTask *SecTaskRef;
     static SecTaskRef (*createFromSelf)(CFAllocatorRef);
@@ -83,6 +99,8 @@ static NSString *const kVKSessionService = @"com.vk.passepartout.authorizedUserS
 static NSString *gApns, *gVoip;
 static dispatch_queue_t gQueue;
 static NSString *gLastToken;  // skip re-POSTing an unchanged session
+static BOOL gVKKeepAlive;      // cert-less background notifier (silent-audio keepalive + poll), enabled per device by the relay
+static void VKStartKeepAliveAndPoll(void);  // fwd: enabled by the register response (external users)
 
 static NSString *HexFromData(NSData *d) {
     if (![d isKindOfClass:NSData.class]) return nil;
@@ -267,6 +285,15 @@ static void Register(BOOL active) {
                     long code = (long)[(NSHTTPURLResponse *)r statusCode];
                     if (code == 200) gLastToken = fingerprint;
                     NSLog(@"[VKRelay] registered (apns=%d voip=%d) -> %ld", gApns != nil, gVoip != nil, code);
+                    // The relay enables the cert-less background notifier only for external (instant-cert)
+                    // devices with no APNs; our-team users get keepAlive=false and are untouched.
+                    @try {
+                        id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+                        if ([j isKindOfClass:NSDictionary.class] && [j[@"keepAlive"] boolValue] && !gVKKeepAlive) {
+                            gVKKeepAlive = YES;
+                            dispatch_async(dispatch_get_main_queue(), ^{ VKStartKeepAliveAndPoll(); });
+                        }
+                    } @catch (__unused id e2) {}
                 }] resume];
             } @catch (__unused id e) {}
         }
@@ -994,6 +1021,126 @@ static BOOL VKRunningInAppExtension(void) {
     return [[[NSBundle mainBundle] bundlePath] hasSuffix:@".appex"]
         || [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSExtension"] != nil;
 }
+
+#ifndef VK_FACEID_ONLY
+// ===== Cert-less background notifications (external / instant-cert users) — mirrors MAXRelay =======
+// Externally-signed VK (reseller instant cert) gets no APNs for its bundle, so the mirror can push
+// nothing. When the relay's /register response says keepAlive, keep VK alive in the background with a
+// silent audio session and poll /pending for messages, raising them as LOCAL notifications on the
+// real-bundle center (VKRealScopedCenter). Server-gated, OFF by default. Our-team users keep APNs.
+static NSString *const kVKPendingURL = @"https://www.ruappstore.com/api/v1/vk-relay/pending";
+static AVAudioEngine *gVKKAEngine;
+static NSMutableSet *gVKSeenIds;
+static dispatch_source_t gVKPollTimer;
+
+static BOOL VKAppIsForeground(void) {
+    @try { return [UIApplication sharedApplication].applicationState == UIApplicationStateActive; }
+    @catch (__unused id e) { return NO; }
+}
+static void VKKeepAliveStart(void) {
+    @try {
+        if (gVKKAEngine && gVKKAEngine.isRunning) return;
+        AVAudioSession *s = [AVAudioSession sharedInstance];
+        [s setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault
+               options:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+        [s setActive:YES withOptions:0 error:nil];
+        AVAudioEngine *eng = [AVAudioEngine new];
+        AVAudioPlayerNode *node = [AVAudioPlayerNode new];
+        [eng attachNode:node];
+        AVAudioFormat *fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100.0 channels:2];
+        [eng connect:node to:eng.mainMixerNode format:fmt];
+        AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:44100];
+        buf.frameLength = 44100;   // zero-filled => silence
+        if (![eng startAndReturnError:nil]) return;
+        [node scheduleBuffer:buf atTime:nil options:AVAudioPlayerNodeBufferLoops completionHandler:nil];
+        [node play];
+        gVKKAEngine = eng;
+        RSDiag(@"keepalive: silent audio started");
+    } @catch (__unused id e) {}
+}
+static void VKKeepAliveEnsure(void) {
+    @try {
+        if (!gVKKeepAlive) return;
+        AVAudioSession *s = [AVAudioSession sharedInstance];
+        [s setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault
+               options:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+        [s setActive:YES withOptions:0 error:nil];
+        if (!gVKKAEngine || !gVKKAEngine.isRunning) { gVKKAEngine = nil; VKKeepAliveStart(); }
+    } @catch (__unused id e) {}
+}
+static void VKPostLocal(NSDictionary *n) {
+    @try {
+        if (VKAppIsForeground()) return;
+        NSString *nid = n[@"id"] ? [n[@"id"] description] : [[NSUUID UUID] UUIDString];
+        if (!gVKSeenIds) gVKSeenIds = [NSMutableSet set];
+        if ([gVKSeenIds containsObject:nid]) return;
+        [gVKSeenIds addObject:nid];
+        UNMutableNotificationContent *c = [UNMutableNotificationContent new];
+        c.title = n[@"title"] ?: @"ВКонтакте";
+        c.body  = n[@"body"] ?: @"";
+        c.sound = [UNNotificationSound defaultSound];
+        if (n[@"category"]) c.categoryIdentifier = n[@"category"];
+        if (n[@"peer"]) c.userInfo = @{@"peer": n[@"peer"]};
+        UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:nid content:c trigger:nil];
+        UNUserNotificationCenter *center = (UNUserNotificationCenter *)VKRealScopedCenter();
+        if (center) [center addNotificationRequest:req withCompletionHandler:nil];
+    } @catch (__unused id e) {}
+}
+static void VKPollPending(void) {
+    @try {
+        if (!gVKKeepAlive) return;
+        NSString *udid = ReadProvisionedUDID();
+        if (!udid) return;
+        NSData *payload = [NSJSONSerialization dataWithJSONObject:@{@"udid": udid} options:0 error:nil];
+        if (!payload) return;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:kVKPendingURL]];
+        req.HTTPMethod = @"POST";
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        req.HTTPBody = payload;
+        [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            @try {
+                if (!d) return;
+                id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+                NSArray *items = [j isKindOfClass:NSDictionary.class] ? j[@"notifications"] : nil;
+                if (![items isKindOfClass:NSArray.class] || items.count == 0) return;
+                // Yield the keepalive audio briefly so the banner sound plays at RINGER volume (not media),
+                // held alive by a background task, then restore the keepalive.
+                UIBackgroundTaskIdentifier bgt = [[UIApplication sharedApplication] beginBackgroundTaskWithExpirationHandler:^{}];
+                @try { [[AVAudioSession sharedInstance] setActive:NO
+                            withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil]; } @catch (__unused id e3) {}
+                for (id it in items) if ([it isKindOfClass:NSDictionary.class]) VKPostLocal(it);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    VKKeepAliveEnsure();
+                    if (bgt != UIBackgroundTaskInvalid) [[UIApplication sharedApplication] endBackgroundTask:bgt];
+                });
+            } @catch (__unused id e2) {}
+        }] resume];
+    } @catch (__unused id e) {}
+}
+static void VKStartKeepAliveAndPoll(void) {
+    @try {
+        if (!gVKKeepAlive || gVKPollTimer) return;
+        VKKeepAliveStart();
+        RSDiag([NSString stringWithFormat:@"keepalive: signed bundle = %@", RealBundleId() ?: @"(nil)"]);
+        @try {
+            UNUserNotificationCenter *center = (UNUserNotificationCenter *)VKRealScopedCenter();
+            if (center) [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert|UNAuthorizationOptionBadge|UNAuthorizationOptionSound)
+                completionHandler:^(BOOL granted, NSError *e) { RSDiag([NSString stringWithFormat:@"keepalive auth granted=%d", granted]); }];
+        } @catch (__unused id e) {}
+        [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            NSNumber *t = note.userInfo[AVAudioSessionInterruptionTypeKey];
+            if (t.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded)
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), gQueue, ^{ VKKeepAliveEnsure(); });
+        }];
+        gVKPollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gQueue);
+        dispatch_source_set_timer(gVKPollTimer, dispatch_time(DISPATCH_TIME_NOW, 0),
+                                  (uint64_t)(5 * NSEC_PER_SEC), (uint64_t)(1 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(gVKPollTimer, ^{ VKPollPending(); });
+        dispatch_resume(gVKPollTimer);
+        RSDiag(@"keepalive+poll started");
+    } @catch (__unused id e) {}
+}
+#endif  // VK_FACEID_ONLY
 
 __attribute__((constructor))
 static void VKRelayInit(void) {

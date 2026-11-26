@@ -27,7 +27,8 @@ enum InstallationStatus: string implements StatusEnum
             self::Preparing => [self::ReadyToInstall, self::Failed],
             self::ReadyToInstall => [self::Authorized, self::Expired, self::Failed],
             // An unused install token expires back to READY_TO_INSTALL; the user can authorize again.
-            self::Authorized => [self::ManifestFetched, self::ReadyToInstall, self::Expired, self::Failed],
+            // DELIVERED: a download started with the previous link finished after a new link was issued.
+            self::Authorized => [self::ManifestFetched, self::Delivered, self::ReadyToInstall, self::Expired, self::Failed],
             self::ManifestFetched => [self::Delivered, self::ReadyToInstall, self::Expired, self::Failed],
             self::Delivered, self::Failed, self::Expired => [],
         };

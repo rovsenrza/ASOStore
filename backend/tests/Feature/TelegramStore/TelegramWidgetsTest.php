@@ -23,9 +23,10 @@ beforeEach(function () {
         'telegram_store.widgets' => true,
     ]);
     $this->refuseWidgets = false;
+    $this->refusal = 'Bad Request: method not found';
     Http::fake(function (Request $request) {
         if ($this->refuseWidgets && str_ends_with($request->url(), '/sendWidget')) {
-            return Http::response(['ok' => false, 'error_code' => 400, 'description' => 'Bad Request: method not found'], 400);
+            return Http::response(['ok' => false, 'error_code' => 400, 'description' => $this->refusal], 400);
         }
 
         return Http::response(['ok' => true, 'result' => ['message_id' => 88]]);
@@ -79,6 +80,17 @@ it('falls back to the plain menu when Telegram refuses the widget', function () 
     ($this->text)(W_BUYER, '/start');
 
     expect(($this->calls)('sendMessage')->sole()['text'])->toContain('Ru App Store');
+});
+
+it('stops offering widgets to a chat Telegram refuses them for', function () {
+    $this->refuseWidgets = true;
+    $this->refusal = 'Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED';
+
+    ($this->text)(W_BUYER, '/start');
+    ($this->text)(W_BUYER, '/start');
+
+    expect(($this->calls)('sendWidget'))->toHaveCount(1)
+        ->and(($this->calls)('sendMessage'))->toHaveCount(2);
 });
 
 it('navigates inside the same message and answers with the new screen', function () {

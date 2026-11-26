@@ -184,6 +184,23 @@ it('ranks every list on its own and shows Russian apps as a list', function () {
         ->and(collect($sections['russian']['apps'])->pluck('name')->all())->toBe(['Bank']);
 });
 
+it('checks the customer\'s access once per list, not once per app', function () {
+    $user = subscribedCustomer();
+    Sanctum::actingAs($user);
+    foreach (CatalogApp::factory()->count(12)->create() as $app) {
+        AppArtifact::factory()->for($app, 'app')->status(ArtifactStatus::Published)->create();
+    }
+
+    $subscriptionQueries = 0;
+    \Illuminate\Support\Facades\DB::listen(function ($query) use (&$subscriptionQueries) {
+        $subscriptionQueries += str_contains($query->sql, 'from `subscriptions`') || str_contains($query->sql, 'from "subscriptions"') ? 1 : 0;
+    });
+    $this->getJson('/api/v1/apps')->assertOk()->assertJsonCount(12, 'data')
+        ->assertJsonPath('data.11.install_state.reason', 'DEVICE_NOT_ELIGIBLE');
+
+    expect($subscriptionQueries)->toBeLessThanOrEqual(1);
+});
+
 it('omits empty feed sections', function () {
     $this->getJson('/api/v1/storefront/feed')->assertOk()->assertJsonPath('data.sections', []);
 });

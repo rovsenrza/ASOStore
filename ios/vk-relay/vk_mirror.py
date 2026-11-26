@@ -13,7 +13,7 @@
 # ts}; GET https://{server}?act=a_check&key&ts&wait=25&mode=2&version=3 -> {ts,updates:[[code,..]]};
 # code 4 = new message [4,msg_id,flags,peer_id,ts,text,{extra},{attachments}] (flags&2 = outgoing).
 import base64
-import os, json, time, threading, subprocess
+import os, json, time, threading, subprocess, random
 from urllib.parse import urlencode, urlparse, parse_qs
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -29,6 +29,41 @@ VK_API = "https://api.vk.com"
 VK_V = "5.207"
 PORT = int(os.environ.get("VKRELAY_PORT", "8801"))
 REGISTER_PATH = "/api/v1/vk-relay/register"
+
+# ---- Cert-less background notifications (external / instant-cert users) -------------------------
+# External-signed VK (app.<reseller>.aNNN bundle) has no APNs cert, so push_alert cannot deliver. For
+# such devices the client runs a silent-audio keepalive and polls /pending; here we queue the message
+# there instead of pushing APNs. Our-team (com.ruappstore.*) keep the real APNs path.
+PENDING_PATH = "/api/v1/vk-relay/pending"
+KEEPALIVE_UDIDS = set(x.strip() for x in os.environ.get("VKRELAY_KEEPALIVE_UDIDS", "").split(",") if x.strip())
+_pending = {}
+_pending_lock = threading.Lock()
+_pending_seq = [0]
+
+def keepalive_for(user):
+    if not isinstance(user, dict):
+        return False
+    udid = user.get("udid")
+    if udid and udid in KEEPALIVE_UDIDS:
+        return True
+    bundle = user.get("bundleId") or ""
+    return bool(bundle) and not bundle.startswith("com.ruappstore")
+
+def queue_pending(udid, note):
+    if not udid:
+        return
+    with _pending_lock:
+        if note.get("id") is None:
+            _pending_seq[0] += 1; note["id"] = _pending_seq[0]
+        q = _pending.setdefault(udid, [])
+        q.append(note)
+        if len(q) > 50:
+            del q[:-50]
+
+def take_pending(udid):
+    with _pending_lock:
+        return _pending.pop(udid, [])
+
 # APNs VoIP payloads cap at 5120 bytes; stay under it with headroom so the push is never rejected.
 VOIP_MAX_BYTES = 4800
 
@@ -37,6 +72,10 @@ def _backoff_wait(exc, base):
     every few seconds floods VK and can rate-limit the relay IP, starving healthy accounts. They
     restart with a fresh token when the app next registers, so backing off is safe."""
     m = str(exc).lower()
+    if "deactivated" in m or "vk 3610:" in m:
+        return float(DEACTIVATED_TTL)
+    if "authorization failed" in m or "vk 5:" in m:
+        return float(AUTH_DEAD_TTL)
     if "expired" in m or "invalid_grant" in m or "1117" in m or "access token" in m:
         return 300.0
     return base
@@ -58,6 +97,38 @@ _entitlement_cache = {}  # udid -> (active, checked_at)
 _lock = threading.Lock()
 _register_lock = threading.Lock()
 _mirrors = {}  # userId -> Mirror
+
+# Dead-token parking. VK answers 5 ("User authorization failed: invalid access_token") or 8 ("User is
+# deactivated") for accounts whose token is gone; refresh cannot fix those. Every poller of such a
+# user used to retry every few seconds, which burnt the relay's CPU and starved healthy users. A
+# parked user is skipped until the app registers a different access token.
+_auth_dead = {}  # uid -> (access_token, parked_until)
+AUTH_DEAD_TTL = int(os.environ.get("VKRELAY_AUTH_DEAD_TTL", "900"))
+DEACTIVATED_TTL = int(os.environ.get("VKRELAY_DEACTIVATED_TTL", "3600"))
+
+
+def park_auth_dead(user, token, code):
+    uid = str(user.get("userId") or "")
+    if not uid:
+        return
+    # 3610 = account deactivated, 5 = token revoked: only a new login helps. 1117 = expired: the
+    # refresh may still succeed later, so park it no longer than the old 300 s back-off.
+    ttl = {3610: DEACTIVATED_TTL, 5: AUTH_DEAD_TTL}.get(code, 300)
+    _auth_dead[uid] = (token, time.time() + ttl)
+
+
+def auth_parked(user):
+    v = _auth_dead.get(str(user.get("userId") or ""))
+    return bool(v) and v[0] == user.get("accessToken") and time.time() < v[1]
+
+
+# Registers are acknowledged at once and applied by a worker. The old inline path held a global lock
+# across a backend entitlement call, so registers queued behind it and nginx gave up after 15 s.
+import queue as _queue  # noqa: E402
+_reg_q = _queue.Queue(maxsize=int(os.environ.get("VKRELAY_REG_QUEUE", "2000")))
+_bundle_by_uid = {}  # uid -> last applied bundleId, for the immediate keepAlive answer
+_diag_seen = {}      # udid -> last time a diag beacon was logged
+DIAG_LOG_INTERVAL = int(os.environ.get("VKRELAY_DIAG_LOG_INTERVAL", "3600"))
 
 # App-icon unread badge. The re-signed VK can't drive its own icon badge, so the relay owns it. The
 # badge mirrors VK's real UNREAD-CONVERSATIONS count (messages.getConversations filter=unread → count),
@@ -166,7 +237,7 @@ def read_after(uid, peer_id, since_ts, msg_id):
 # was never loaded the user still gets every notification.
 _muted = {}  # uid -> (frozenset_of_peer_ids, fetched_at)
 _muted_lock = threading.Lock()
-MUTED_TTL = int(os.environ.get("VKRELAY_MUTED_TTL", "60"))
+MUTED_TTL = int(os.environ.get("VKRELAY_MUTED_TTL", "600"))
 
 def muted_set(uid):
     with _muted_lock:
@@ -202,12 +273,16 @@ def refresh_muted(user):
             if len(items) < 200:
                 break
             offset += 200
-            if offset > 1000:   # safety bound
+            if offset >= 400:   # the 400 most recent chats: a muted chat that gets a message is among them
                 break
         with _muted_lock:
-            _muted[uid] = (frozenset(peers), now)
+            # A skewed fetch time spreads the next refresh over +-30% of the TTL.
+            _muted[uid] = (frozenset(peers), now + random.uniform(-0.3, 0.3) * MUTED_TTL)
     except Exception:
-        pass
+        # Keep the old set and wait out the TTL instead of retrying on every badge tick.
+        with _muted_lock:
+            old = _muted.get(uid)
+            _muted[uid] = (old[0] if old else frozenset(), now + random.uniform(-0.3, 0.3) * MUTED_TTL)
 
 
 def certs_for(bundle, voip=False):
@@ -328,7 +403,9 @@ VKID_CLIENT_ID = os.environ.get("VKRELAY_VKID_CLIENT_ID", "3140623")
 # each hit an expired token every loop, so without this they flood id.vk.com and the rate limit
 # never clears. After a failed refresh we refuse further id.vk.com calls for this user until then.
 _refresh_next = {}
-_REFRESH_COOLDOWN = 90    # ordinary failed refresh (e.g. invalid_grant)
+_refresh_fails = {}       # uid -> consecutive failed refresh rounds
+_REFRESH_COOLDOWN = 90    # ordinary failed refresh (e.g. invalid_grant); doubles per failure
+_REFRESH_MAX = 3600
 _REFRESH_SLOWDOWN = 600   # VKID returned slow_down (rate limited)
 import uuid as _uuid  # noqa: E402
 CF_EPOCH = 978307200  # CFAbsoluteTime (2001-01-01) -> Unix epoch offset; accessTokenExpiry is CF time.
@@ -402,12 +479,17 @@ def vkid_refresh(user):
                 user["accessTokenExpiry"] = (time.time() - CF_EPOCH) + float(res["expires_in"])
             print(f"[refresh] {uid} OK via dev={dev[:8]} rotated={bool(res.get('refresh_token'))}", flush=True)
             _refresh_next.pop(uid, None)
+            _refresh_fails.pop(uid, None)
+            _auth_dead.pop(uid, None)
             return at
         if res.get("error") == "slow_down" or res.get("error_code") == 429:
             saw_slowdown = True
         print(f"[refresh] {uid} dev={dev[:8]} -> {res.get('error')}: {res.get('error_description')}",
               flush=True)
-    _refresh_next[uid] = time.time() + (_REFRESH_SLOWDOWN if saw_slowdown else _REFRESH_COOLDOWN)
+    fails = _refresh_fails.get(uid, 0) + 1
+    _refresh_fails[uid] = fails
+    cool = min(_REFRESH_COOLDOWN * (2 ** (fails - 1)), _REFRESH_MAX)
+    _refresh_next[uid] = time.time() + max(cool, _REFRESH_SLOWDOWN if saw_slowdown else 0)
     return None
 
 
@@ -429,6 +511,8 @@ def vk_get(method, token, user=None, _retry=True, **params):
             nt = vkid_refresh(user)
             if nt:
                 return vk_get(method, nt, user=user, _retry=False, **params)
+        if e.get("error_code") in (5, 1117, 3610) and user is not None:
+            park_auth_dead(user, token, e.get("error_code"))
         raise RuntimeError(f"vk {e.get('error_code')}: {e.get('error_msg')}")
     return body.get("response", {})
 
@@ -662,7 +746,7 @@ class NotificationsPoller(threading.Thread):
     """Polls notifications.get and pushes each new уведомление. First poll sets a baseline (no flood
     of old items); afterwards only items newer than the last seen date are pushed."""
 
-    INTERVAL = int(os.environ.get("VKRELAY_NOTIF_INTERVAL", "20"))
+    INTERVAL = int(os.environ.get("VKRELAY_NOTIF_INTERVAL", "60"))
 
     def __init__(self, user):
         super().__init__(daemon=True)
@@ -671,6 +755,7 @@ class NotificationsPoller(threading.Thread):
         self.seen_after = None
 
     def run(self):
+        self.stop.wait(random.uniform(0, self.INTERVAL))  # de-synchronise users after a restart
         while not self.stop.is_set():
             try:
                 self.poll()
@@ -684,7 +769,7 @@ class NotificationsPoller(threading.Thread):
         token = u["accessToken"]
         bundle = u.get("bundleId", "")
         apns = u.get("apnsToken", "")
-        if not (apns and bundle) or not check_entitlement(u.get("udid")):
+        if not (apns and bundle) or not check_entitlement(u.get("udid")) or auth_parked(u):
             return
         token = ensure_fresh_token(u) or token
         resp = vk_get("notifications.get", token, user=u, count=30)
@@ -706,7 +791,7 @@ class NotificationsPoller(threading.Thread):
             if tap:
                 payload["data"] = tap
             send_alert_all(uid, bundle, json.dumps(payload, ensure_ascii=False), u)
-            print(f"[notif] {uid} {it.get('icon_type')}: {body[:48]!r} -> push", flush=True)
+            print(f"[notif] {uid} {it.get('icon_type')}: len={len(body)} -> push", flush=True)
         if dates:
             self.seen_after = max(self.seen_after, max(dates))
 
@@ -764,6 +849,12 @@ class Mirror(threading.Thread):
         aps = {"alert": {"title": title, "body": text or "📷"}, "sound": "default",
                "thread-id": f"vk-{peer_id}"}
         payload = {"aps": aps, "data": {"url": f"vk://vk.com/im?sel={int(peer_id)}"}}
+        if keepalive_for(self.user):
+            queue_pending(self.user.get("udid"), {"id": (int(msg_id) if msg_id else None),
+                          "title": title or "ВКонтакте",
+                          "body": text or "📷", "peer": str(int(peer_id))})
+            wake_badge(self.user.get("userId"))
+            return
         send_alert_all(str(self.user.get("userId")), bundle, json.dumps(payload, ensure_ascii=False), self.user)
         wake_badge(self.user.get("userId"))
 
@@ -793,6 +884,8 @@ class Mirror(threading.Thread):
 
     def _session(self):
         u = self.user
+        if auth_parked(u):
+            self.stop.wait(60); return
         token = u["accessToken"]
         bundle = u.get("bundleId", "")
         apns = u.get("apnsToken", "")
@@ -875,7 +968,7 @@ class Mirror(threading.Thread):
                     title, avatar = self.name_avatar(peer_id)
                 def _emit(_t=title, _x=text, _av=avatar, _p=peer_id, _mid=upd[1],
                           _sid=sender, _pt=peer_type):
-                    print(f"[msg] {u.get('userId')} peer={_p} {str(_x)[:48]!r} -> push", flush=True)
+                    print(f"[msg] {u.get('userId')} peer={_p} len={len(str(_x))} -> push", flush=True)
                     self.push_alert(apns, bundle, _t, _x, _av, _p,
                                     msg_id=_mid, sender_id=_sid, peer_type=_pt)
                 # #1 in-chat (read-after): in an actively-viewed chat VK auto-reads the new message
@@ -1051,6 +1144,8 @@ class CallsPoller(threading.Thread):
         voip = u.get("voipToken", "")
         if not (voip and bundle):
             return  # calls ring via the VoIP token; nothing to do without it
+        if auth_parked(u):
+            self.stop.wait(60); return
         token = ensure_fresh_token(u) or token
         base, key, t = self._subscribe(token, uid)
         last_check = 0.0
@@ -1118,10 +1213,11 @@ def unread_dialogs(user):
     uid = str(user.get("userId") or "")
     try:
         token = ensure_fresh_token(user) or user.get("accessToken")
-        r = vk_get("messages.getConversations", token, user=user, filter="unread", count=200)
+        muted = muted_set(uid)
+        r = vk_get("messages.getConversations", token, user=user, filter="unread",
+                   count=(200 if muted else 1))
         if not isinstance(r, dict):
             return None
-        muted = muted_set(uid)
         items = r.get("items") or []
         n = 0
         for it in items:
@@ -1145,7 +1241,7 @@ class BadgeSync(threading.Thread):
     re-asserted after the app zeroes it on open. A slow or failed badge push here can never delay a
     message, because messages are pushed by the Mirror thread independently."""
 
-    INTERVAL = int(os.environ.get("VKRELAY_BADGE_INTERVAL", "20"))
+    INTERVAL = int(os.environ.get("VKRELAY_BADGE_INTERVAL", "60"))
 
     def __init__(self, user):
         super().__init__(daemon=True)
@@ -1154,13 +1250,16 @@ class BadgeSync(threading.Thread):
         self.wake = threading.Event()
 
     def run(self):
+        self.wake.wait(random.uniform(0, self.INTERVAL))  # de-synchronise users after a restart
+        self.wake.clear()
         while not self.stop.is_set():
             reasserting = False
             try:
                 u = self.user
                 uid = str(u.get("userId"))
                 reasserting = _reassert_until.get(uid, 0) > time.time()
-                if u.get("apnsToken") and u.get("bundleId") and check_entitlement(u.get("udid")):
+                if (u.get("apnsToken") and u.get("bundleId") and not auth_parked(u)
+                        and check_entitlement(u.get("udid"))):
                     # Muted-peer set refresh (#2) — background, self-throttled on MUTED_TTL. Kept here
                     # so the message path never makes this API call.
                     refresh_muted(u)
@@ -1241,6 +1340,15 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if self.path.rstrip("/") == PENDING_PATH:
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                req = json.loads(self.rfile.read(n)) if n else {}
+            except Exception:
+                self.send_response(400); self.end_headers(); return
+            items = take_pending(str(req.get("udid") or ""))
+            body = json.dumps({"notifications": items}, ensure_ascii=False).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body); return
         if self.path.rstrip("/") != REGISTER_PATH:
             self.send_response(404); self.end_headers(); return
         try:
@@ -1251,43 +1359,74 @@ class Handler(BaseHTTPRequestHandler):
         # Diagnostic beacon from the injected dylib (no userId needed): just log it. Lets us see the
         # dylib's runtime state on device without readable device logs (iOS 27 redacts app os_log).
         if isinstance(user, dict) and user.get("diag"):
-            print(f"[diag] {user.get('diag')} udid=...{str(user.get('udid'))[-6:]} exe={user.get('exe')} build={user.get('build')}", flush=True)
+            _du = str(user.get("udid"))
+            if time.time() - _diag_seen.get(_du, 0) > DIAG_LOG_INTERVAL:
+                _diag_seen[_du] = time.time()
+                print(f"[diag] {user.get('diag')} udid=...{_du[-6:]} exe={user.get('exe')} build={user.get('build')}", flush=True)
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(b'{"ok":true}'); return
         uid = norm_uid(user.get("userId"))
         if not uid:
             self.send_response(422); self.end_headers(); return
         user["userId"] = uid
-        # A foreground (didBecomeActive) register means the user opened VK: the app zeroes its own icon
-        # badge locally. Open a short re-assert window + nudge BadgeSync so it keeps restoring the true
-        # unread-conversations count — the badge then stays visible until the user actually reads the
-        # chats, instead of vanishing the instant the app opens. Non-blocking.
-        if user.get("active"):
-            mark_badge_reassert(uid)
-            with _muted_lock:                 # force a fresh mute fetch on open so an un-mute applies at once
-                _muted.pop(str(uid), None)
-            wake_badge(uid)
-        # Concurrent APNs and PushKit callbacks can arrive in either order. Serialize the
-        # read/update/restart so a partial registration cannot erase the other push token.
-        with _register_lock:
-            state = load_state()
-            user = merge_registration(state.get(uid, {}), user)
-            prev_b = state.get(uid, {}).get("bundleId")
-            if not bundle_has_cert(user.get("bundleId")) and bundle_has_cert(prev_b):
-                print(f"[relay] keep real bundle {prev_b} over {user.get('bundleId')} for {uid}", flush=True)
-                user["bundleId"] = prev_b
-            # Sticky flag: a register carrying the `active` key proves this device runs the
-            # badge-capable dylib, so the relay may drive its icon badge. Old-dylib re-registers lack
-            # it, so their badge is never touched (it would otherwise climb with nothing to clear it).
-            badge_ok = state.get(uid, {}).get("badge_ok") or ("active" in user)
-            state[uid] = {**user, "updatedAt": time.time()}
-            if badge_ok:
-                state[uid]["badge_ok"] = True
-            save_state(state)
-            start_or_update(state[uid])
-        print(f"[relay] registered user {uid} bundle={user.get('bundleId')} "
-              f"apns={str(user.get('apnsToken',''))[:10]} voip={str(user.get('voipToken',''))[:10]}", flush=True)
+        incoming_b = user.get("bundleId")
+        prev_b = _bundle_by_uid.get(uid)
+        ka_b = prev_b if (not bundle_has_cert(incoming_b) and bundle_has_cert(prev_b)) else incoming_b
+        try:
+            _reg_q.put_nowait(user)
+        except _queue.Full:
+            print(f"[relay] register queue full, dropped {uid}", flush=True)
+        _ka = keepalive_for({**user, "bundleId": ka_b})
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
-        self.wfile.write(b'{"ok":true}')
+        self.wfile.write(json.dumps({"ok": True, "keepAlive": _ka}).encode())
+
+
+def apply_register(user):
+    uid = user["userId"]
+    # A foreground (didBecomeActive) register means the user opened VK: the app zeroes its own icon
+    # badge locally. Open a short re-assert window + nudge BadgeSync so it keeps restoring the true
+    # unread-conversations count — the badge then stays visible until the user actually reads the
+    # chats, instead of vanishing the instant the app opens. Non-blocking.
+    if user.get("active"):
+        mark_badge_reassert(uid)
+        with _muted_lock:                 # force a fresh mute fetch on open so an un-mute applies at once
+            _muted.pop(str(uid), None)
+        wake_badge(uid)
+    # Concurrent APNs and PushKit callbacks can arrive in either order. Serialize the
+    # read/update/restart so a partial registration cannot erase the other push token.
+    with _register_lock:
+        state = load_state()
+        user = merge_registration(state.get(uid, {}), user)
+        prev_b = state.get(uid, {}).get("bundleId")
+        if not bundle_has_cert(user.get("bundleId")) and bundle_has_cert(prev_b):
+            print(f"[relay] keep real bundle {prev_b} over {user.get('bundleId')} for {uid}", flush=True)
+            user["bundleId"] = prev_b
+        # Sticky flag: a register carrying the `active` key proves this device runs the
+        # badge-capable dylib, so the relay may drive its icon badge. Old-dylib re-registers lack
+        # it, so their badge is never touched (it would otherwise climb with nothing to clear it).
+        badge_ok = state.get(uid, {}).get("badge_ok") or ("active" in user)
+        state[uid] = {**user, "updatedAt": time.time()}
+        if badge_ok:
+            state[uid]["badge_ok"] = True
+        save_state(state)
+        start_or_update(state[uid])
+    print(f"[relay] registered user {uid} bundle={user.get('bundleId')} "
+          f"apns={str(user.get('apnsToken',''))[:10]} voip={str(user.get('voipToken',''))[:10]}", flush=True)
+    _bundle_by_uid[uid] = state[uid].get("bundleId")
+    if state[uid].get("accessToken") != (_auth_dead.get(uid) or (None,))[0]:
+        _auth_dead.pop(uid, None)       # a new token un-parks the user at once
+        _refresh_fails.pop(uid, None)
+        _refresh_next.pop(uid, None)
+
+
+def reg_worker():
+    while True:
+        user = _reg_q.get()
+        try:
+            apply_register(user)
+        except Exception as e:
+            print(f"[register] {user.get('userId')}: {e}", flush=True)
+        finally:
+            _reg_q.task_done()
 
 
 def supervisor():
@@ -1310,9 +1449,22 @@ def supervisor():
 
 
 if __name__ == "__main__":
-    refresh_entitlements(u.get("udid") for u in load_state().values())
     for uid, user in load_state().items():
-        start_or_update(user)
+        _bundle_by_uid[uid] = (user or {}).get("bundleId")
+    threading.Thread(target=reg_worker, daemon=True).start()
+    ThreadingHTTPServer.request_queue_size = 256  # absorb bursts instead of dropping at backlog 5
+    ThreadingHTTPServer.daemon_threads = True
+    _httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    _http_thread = threading.Thread(target=_httpd.serve_forever, daemon=True)
+    _http_thread.start()
+    refresh_entitlements(u.get("udid") for u in load_state().values())
+    for uid in list(load_state().keys()):
+        # Registers are already being applied: restore from the current state under the same lock,
+        # so a snapshot taken before a register can never overwrite the newer registration.
+        with _register_lock:
+            user = load_state().get(uid)
+            if user:
+                start_or_update(user)
     threading.Thread(target=supervisor, daemon=True).start()
     print(f"[relay] listening on 127.0.0.1:{PORT}, {len(_mirrors)} mirrors restored", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    _http_thread.join()  # the HTTP server is the process: exit (systemd restarts) if it ever stops

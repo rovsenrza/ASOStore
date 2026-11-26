@@ -13,7 +13,7 @@ use Throwable;
 final class ProvisioningProfile
 {
     /**
-     * @return array{uuid: string|null, team_identifier: string|null, devices: list<string>, expires_at: int|null, entitlements: array<string, mixed>}|null
+     * @return array{uuid: string|null, team_identifier: string|null, devices: list<string>, expires_at: int|null, entitlements: array<string, mixed>, certificates: list<string>}|null
      */
     public static function parse(string $bytes): ?array
     {
@@ -42,6 +42,8 @@ final class ProvisioningProfile
             'devices' => array_values(array_map('strval', (array) ($values['ProvisionedDevices'] ?? []))),
             'expires_at' => $expires instanceof DateTimeInterface ? $expires->getTimestamp() : (is_numeric($expires) ? (int) $expires : null),
             'entitlements' => (array) ($values['Entitlements'] ?? []),
+            // DER of each signing certificate the profile accepts.
+            'certificates' => array_values(array_filter((array) ($values['DeveloperCertificates'] ?? []), 'is_string')),
         ];
     }
 }

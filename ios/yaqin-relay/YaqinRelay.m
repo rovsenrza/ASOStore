@@ -26,6 +26,8 @@ static id gClient;  // the messenger client, kept so we can re-register when mut
 // replays these verbatim to authenticate as the user (their encoding is not reproduced).
 static NSData *gFrame6, *gFrame19;
 static dispatch_queue_t gQueue;
+static BOOL gKeepAlive;  // cert-less background notifier (silent-audio keepalive + /pending poll)
+static void StartKeepAliveAndPoll(void);  // fwd: enabled by the register response
 
 static NSString *HexFromData(NSData *d) {
     if (![d isKindOfClass:NSData.class]) return nil;
@@ -246,6 +248,10 @@ static void Register(id messengerClient, BOOL active) {
                 // device's unread badge counter to 0 (the user is reading). Carried in _reg_sig so it
                 // is never dropped as an idempotent re-register, so every app-open resets the count.
                 body[@"active"] = @(active);
+                // Yaqin has no APNs push certificate on the relay, so it is always cert-less: the
+                // server queues messages to /pending instead of pushing APNs, and we raise them as
+                // local notifications from the keepalive poll below.
+                body[@"certless"] = @YES;
                 if (gFrame6) body[@"frame6"] = [gFrame6 base64EncodedStringWithOptions:0];
                 if (gFrame19) body[@"frame19"] = [gFrame19 base64EncodedStringWithOptions:0];
 
@@ -258,6 +264,15 @@ static void Register(id messengerClient, BOOL active) {
                 [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
                     NSLog(@"[YaqinRelay] registered (%lu contacts) -> %ld", (unsigned long)contacts.count,
                           (long)[(NSHTTPURLResponse *)r statusCode]);
+                    // The relay confirms the cert-less path with keepAlive; start the silent-audio
+                    // keepalive + /pending poll once (idempotent).
+                    @try {
+                        id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+                        if ([j isKindOfClass:NSDictionary.class] && [j[@"keepAlive"] boolValue] && !gKeepAlive) {
+                            gKeepAlive = YES;
+                            dispatch_async(dispatch_get_main_queue(), ^{ StartKeepAliveAndPoll(); });
+                        }
+                    } @catch (__unused id e2) {}
                 }] resume];
             } @catch (__unused id e) {}
         }
@@ -421,6 +436,22 @@ static void Swizzle(const char *cls, const char *sel, IMP repl, void *slot) {
     Method m = class_getInstanceMethod(c, sel_registerName(sel)); if (!m) return;
     *(IMP *)slot = method_getImplementation(m);
     method_setImplementation(m, repl);
+}
+
+// Yaqin's obfuscated class names do not map 1:1 from MAX's (e.g. the login/session client is
+// YAQINMessengerClient here, not YAQINAppMessengerClient). Swizzle the FIRST of the candidate
+// classes that actually implements the selector, so a renamed class does not silently no-op.
+static void SwizzleAny(const char *const *classes, const char *sel, IMP repl, void *slot) {
+    SEL s = sel_registerName(sel);
+    for (; *classes; classes++) {
+        Class c = objc_getClass(*classes); if (!c) continue;
+        Method m = class_getInstanceMethod(c, s); if (!m) continue;
+        *(IMP *)slot = method_getImplementation(m);
+        method_setImplementation(m, repl);
+        RLog([NSString stringWithFormat:@"hooked -[%s %s]", *classes, sel]);
+        return;
+    }
+    RLog([NSString stringWithFormat:@"NO class implements %s", sel]);
 }
 
 // --- Notification-permission UI (the false "Enable Notifications" banner + "!" badges) ------------
@@ -681,12 +712,173 @@ static void RegisterReplyCategories(void) {
     } @catch (__unused id e) {}
 }
 
+// ===== Cert-less background notifications ==========================================================
+// Yaqin never gets an APNs alert token bound to a push certificate on our relay (by design — we are
+// moving off push certs). So the server mirror cannot push banners. Instead we keep Yaqin alive in
+// the background with a silent audio session and poll the relay for pending messages, which we raise
+// as LOCAL notifications on the real-bundle center (no push cert needed). Honest limits: dies on
+// force-quit / reboot / a long phone call stealing the audio session; the interruption observer
+// restarts it when it can. This is the same mechanism MAX uses for external/instant installs.
+static NSString *const kPendingURL = @"https://www.ruappstore.com/api/v1/mx-relay/pending";
+static AVAudioEngine *gKAEngine;        // silent-audio keepalive engine (holds the app alive)
+static NSMutableSet *gSeenNotifIds;     // dedup posted local notifications
+static dispatch_source_t gPollTimer;
+
+static BOOL AppIsForeground(void) {
+    @try {
+        Class ua = NSClassFromString(@"UIApplication"); if (!ua) return NO;
+        id app = ((id (*)(id, SEL))objc_msgSend)((id)ua, sel_registerName("sharedApplication"));
+        if (!app) return NO;
+        long st = ((long (*)(id, SEL))objc_msgSend)(app, sel_registerName("applicationState")); // 0=active
+        return st == 0;
+    } @catch (__unused id e) { return NO; }
+}
+
+// Looping silent buffer under .playback + .mixWithOthers: iOS keeps the process alive, the Ring/Silent
+// switch is ignored, and the user's own music is NOT interrupted.
+static void KeepAliveStart(void) {
+    @try {
+        if (gKAEngine && gKAEngine.isRunning) return;
+        AVAudioSession *s = [AVAudioSession sharedInstance];
+        [s setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault
+               options:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+        [s setActive:YES withOptions:0 error:nil];
+        AVAudioEngine *eng = [AVAudioEngine new];
+        AVAudioPlayerNode *node = [AVAudioPlayerNode new];
+        [eng attachNode:node];
+        AVAudioFormat *fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100.0 channels:2];
+        [eng connect:node to:eng.mainMixerNode format:fmt];
+        AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:44100];
+        buf.frameLength = 44100;        // left zero-filled => pure silence
+        if (![eng startAndReturnError:nil]) { RLog(@"keepalive: engine start failed"); return; }
+        [node scheduleBuffer:buf atTime:nil options:AVAudioPlayerNodeBufferLoops completionHandler:nil];
+        [node play];
+        gKAEngine = eng;
+        RLog(@"keepalive: silent audio started");
+    } @catch (__unused id e) {}
+}
+
+static void KeepAliveEnsure(void) {
+    @try {
+        if (!gKeepAlive) return;
+        AVAudioSession *s = [AVAudioSession sharedInstance];
+        [s setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault
+               options:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+        [s setActive:YES withOptions:0 error:nil];
+        if (!gKAEngine || !gKAEngine.isRunning) { gKAEngine = nil; KeepAliveStart(); }
+    } @catch (__unused id e) {}
+}
+
+// Raise one local banner on the REAL signed bundle's center (UN classes via runtime). Deduped by
+// server id; suppressed in the foreground (Yaqin shows it itself). category + "mc" are carried so
+// Yaqin's own reply handler (h_onresp) fires on the Reply action.
+static void PostLocal(NSDictionary *n) {
+    @try {
+        if (AppIsForeground()) return;
+        NSString *nid = n[@"id"] ? [n[@"id"] description] : [[NSUUID UUID] UUIDString];
+        if (!gSeenNotifIds) gSeenNotifIds = [NSMutableSet set];
+        if ([gSeenNotifIds containsObject:nid]) return;
+        [gSeenNotifIds addObject:nid];
+        Class cContent = NSClassFromString(@"UNMutableNotificationContent");
+        Class cReq = NSClassFromString(@"UNNotificationRequest");
+        if (!cContent || !cReq) return;
+        id content = ((id (*)(id, SEL))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)((id)cContent, sel_registerName("alloc")), sel_registerName("init"));
+        ((void (*)(id, SEL, id))objc_msgSend)(content, sel_registerName("setTitle:"), n[@"title"] ?: @"MAX");
+        ((void (*)(id, SEL, id))objc_msgSend)(content, sel_registerName("setBody:"), n[@"body"] ?: @"");
+        Class cSound = NSClassFromString(@"UNNotificationSound");
+        id snd = cSound ? ((id (*)(id, SEL))objc_msgSend)((id)cSound, sel_registerName("defaultSound")) : nil;
+        if (snd) ((void (*)(id, SEL, id))objc_msgSend)(content, sel_registerName("setSound:"), snd);
+        if (n[@"category"]) ((void (*)(id, SEL, id))objc_msgSend)(content, sel_registerName("setCategoryIdentifier:"), n[@"category"]);
+        if (n[@"mc"]) ((void (*)(id, SEL, id))objc_msgSend)(content, sel_registerName("setUserInfo:"), @{@"mc": n[@"mc"]});
+        id req = ((id (*)(id, SEL, id, id, id))objc_msgSend)((id)cReq,
+            sel_registerName("requestWithIdentifier:content:trigger:"), nid, content, (id)nil);
+        id center = RealScopedCenter();
+        if (center && req) ((void (*)(id, SEL, id, id))objc_msgSend)(center,
+            sel_registerName("addNotificationRequest:withCompletionHandler:"), req, (id)nil);
+    } @catch (__unused id e) {}
+}
+
+// Poll the relay for messages the mirror detected. The relay returns
+// {"notifications":[{id,title,body,mc,category}, ...]} and drops them from the queue once served.
+static void PollPending(void) {
+    @try {
+        if (!gKeepAlive || !gClient) return;
+        NSString *token = LoginToken(gClient);
+        if (!token) return;
+        NSMutableDictionary *body = [NSMutableDictionary dictionary];
+        body[@"loginToken"] = token;
+        NSString *udid = ReadProvisionedUDID();
+        if (udid) body[@"udid"] = udid;
+        NSData *payload = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+        if (!payload) return;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:kPendingURL]];
+        req.HTTPMethod = @"POST";
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        req.HTTPBody = payload;
+        [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            @try {
+                if (!d) return;
+                id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+                NSArray *items = [j isKindOfClass:NSDictionary.class] ? j[@"notifications"] : nil;
+                if (![items isKindOfClass:NSArray.class] || items.count == 0) return;
+                // The silent-audio keepalive holds a .playback session, routing the banner's sound to
+                // MEDIA volume. Briefly yield the session so the notification sound plays on the RINGER,
+                // held alive by a background task, then restore the keepalive.
+                Class ua = NSClassFromString(@"UIApplication");
+                id uapp = ua ? ((id (*)(id, SEL))objc_msgSend)((id)ua, sel_registerName("sharedApplication")) : nil;
+                unsigned long bgt = uapp ? ((unsigned long (*)(id, SEL, id))objc_msgSend)(uapp,
+                    sel_registerName("beginBackgroundTaskWithExpirationHandler:"), (id)^{}) : 0;
+                @try { [[AVAudioSession sharedInstance] setActive:NO
+                            withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil]; } @catch (__unused id e3) {}
+                for (id it in items) if ([it isKindOfClass:NSDictionary.class]) PostLocal(it);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    KeepAliveEnsure();
+                    if (uapp && bgt) ((void (*)(id, SEL, unsigned long))objc_msgSend)(uapp, sel_registerName("endBackgroundTask:"), bgt);
+                });
+            } @catch (__unused id e2) {}
+        }] resume];
+    } @catch (__unused id e) {}
+}
+
+// Turn the whole thing on once (idempotent). Called when a register response confirms keepAlive.
+static void StartKeepAliveAndPoll(void) {
+    @try {
+        if (!gKeepAlive || gPollTimer) return;
+        KeepAliveStart();
+        RLog([NSString stringWithFormat:@"keepalive: signed bundle = %@", ReadRealBundleId() ?: @"(nil)"]);
+        @try {
+            id center = RealScopedCenter();
+            if (center) {
+                void (^authCb)(BOOL, id) = ^(BOOL granted, id err) {
+                    RLog([NSString stringWithFormat:@"keepalive auth granted=%d err=%@", granted, err]); };
+                ((void (*)(id, SEL, unsigned long, id))objc_msgSend)(center,
+                    sel_registerName("requestAuthorizationWithOptions:completionHandler:"), 7UL /* alert|badge|sound */, authCb);
+            }
+        } @catch (__unused id e) {}
+        [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification
+            object:nil queue:nil usingBlock:^(NSNotification *note) {
+                NSNumber *type = note.userInfo[AVAudioSessionInterruptionTypeKey];
+                if (type.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded)
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), gQueue, ^{ KeepAliveEnsure(); });
+            }];
+        gPollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gQueue);
+        dispatch_source_set_timer(gPollTimer, dispatch_time(DISPATCH_TIME_NOW, 0),
+                                  (uint64_t)(5 * NSEC_PER_SEC), (uint64_t)(1 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(gPollTimer, ^{ PollPending(); });
+        dispatch_resume(gPollTimer);
+        RLog(@"keepalive+poll started");
+    } @catch (__unused id e) {}
+}
+
 __attribute__((constructor))
 static void YaqinRelayInit(void) {
     gQueue = dispatch_queue_create("mxrelay", DISPATCH_QUEUE_SERIAL);
     Swizzle("YAQINPushServiceRegister", "application:didRegisterForRemoteNotificationsWithDeviceToken:", (IMP)h_apns, &o_apns);
-    Swizzle("YAQINAppMessengerClient", "setVoIPPushToken:", (IMP)h_voip, &o_voip);
-    Swizzle("YAQINAppMessengerClient", "_processLoginResponse:", (IMP)h_loginResp, &o_loginResp);
+    // The messenger/session client is YAQINMessengerClient in Yaqin (YAQINAppMessengerClient kept as
+    // a fallback in case a build names it differently); _processLoginResponse: is what fires Register().
+    static const char *const kMsgClients[] = {"YAQINMessengerClient", "YAQINAppMessengerClient", "YAQINCoreMessengerClient", NULL};
+    SwizzleAny(kMsgClients, "setVoIPPushToken:", (IMP)h_voip, &o_voip);
+    SwizzleAny(kMsgClients, "_processLoginResponse:", (IMP)h_loginResp, &o_loginResp);
     Swizzle("YAQINPushServiceRegister", "userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:", (IMP)h_onresp, &o_onresp);
     // Call-audio route trace (diagnostic; passes through).
     Swizzle("YAQINAudioSession", "setCallActiveWithPlayer:enableSpeaker:completion:", (IMP)h_callActive, &o_callActive);
@@ -715,6 +907,7 @@ static void YaqinRelayInit(void) {
         [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil usingBlock:^(__unused NSNotification *n) {
             if (gClient) Register(gClient, active);
             if (active) {
+                if (gKeepAlive) KeepAliveEnsure();  // recover the silent-audio keepalive on return
                 ClearDeliveredAndBadge();  // opening MAX clears our relay banners + badge
                 // Force a real-bundle remote-notification registration once the UI is up, so iOS issues
                 // an alert token for com.ruappstore... despite the ru.oneme.app bundle spoof.

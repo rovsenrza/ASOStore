@@ -187,8 +187,28 @@ nonisolated final class BackgroundChunkUploader: NSObject, URLSessionDataDelegat
         } else {
             log.error("import chunk \(number) failed: status \(status), \(String(describing: error), privacy: .public)")
             outcome = .failed(transient: error != nil || status == 0 || status == 429 || status >= 500, status: status)
+            if error == nil, Self.uploadIsGone(status: status) {
+                stopSiblings(of: task, uploadID: uploadID)
+            }
         }
         deliver(uploadID: uploadID, number: number, outcome: outcome)
+    }
+
+    /// The server no longer has the upload (404: the import was deleted, from this app or the
+    /// website; 410: it expired), so no chunk of it can land. Without stopping the rest, iOS sent
+    /// every remaining chunk in full only to have each refused: on 2026-11-21 a deleted 434 MB
+    /// import kept sending for over an hour alongside the customer's new upload of the same app,
+    /// on a connection that already managed only tens of KB/s.
+    static func uploadIsGone(status: Int) -> Bool {
+        status == 404 || status == 410
+    }
+
+    private func stopSiblings(of finished: URLSessionTask, uploadID: String) {
+        session.getAllTasks { tasks in
+            for task in tasks where task !== finished && Self.parse(task)?.uploadID == uploadID {
+                task.cancel()
+            }
+        }
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

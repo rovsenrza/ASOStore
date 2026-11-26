@@ -299,6 +299,15 @@ struct ImportUploadReliabilityTests {
         await center.cancel(center.uploads[0].id)
     }
 
+    @Test func stopsTheRestOfAnUploadTheServerNoLongerHas() {
+        #expect(BackgroundChunkUploader.uploadIsGone(status: 404))
+        #expect(BackgroundChunkUploader.uploadIsGone(status: 410))
+        // A busy server, an expired token or one bad chunk leave the other chunks worth sending.
+        for status in [0, 401, 409, 422, 429, 500, 503] {
+            #expect(!BackgroundChunkUploader.uploadIsGone(status: status))
+        }
+    }
+
     @Test func backoffHasJitterWithinBounds() {
         let policy = ImportRetryPolicy(maxRetries: 5, baseDelay: .seconds(1), maxDelay: .seconds(30))
         let delays = (0..<50).map { _ in policy.delay(forAttempt: 3) }

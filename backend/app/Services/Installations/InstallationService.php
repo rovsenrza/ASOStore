@@ -38,7 +38,10 @@ class InstallationService
 {
     public const TOKEN_MINUTES = 10;
 
-    public const DOWNLOAD_MINUTES = 10;
+    // iOS downloads one app at a time: a queued app's stream stalls after ~2 MiB, nginx drops it and
+    // iOS retries about once a minute until its turn. Ten minutes expired those links mid-queue and
+    // left the app stuck at «Ожидание» for good; an hour covers a queue of several large apps.
+    public const DOWNLOAD_MINUTES = 60;
 
     public function __construct(
         private readonly StateMachine $states,
@@ -252,7 +255,9 @@ class InstallationService
     public function downloadPath(Installation $installation): string
     {
         $this->assertInstallable($installation);
-        if (! in_array($installation->status, [InstallationStatus::ManifestFetched, InstallationStatus::Delivered], true)) {
+        // AUTHORIZED: the app asked for a new link while iOS was still fetching the IPA with the previous
+        // one. That link's signature still holds, so let the running download finish instead of 410.
+        if (! in_array($installation->status, [InstallationStatus::Authorized, InstallationStatus::ManifestFetched, InstallationStatus::Delivered], true)) {
             throw new ApiException(ErrorCode::InstallTokenExpired);
         }
         // A running download keeps its file from being reclaimed (StorageJanitor).
@@ -274,7 +279,7 @@ class InstallationService
         DB::transaction(function () use ($installation, $request) {
             $installation = Installation::query()->whereKey($installation->id)->lockForUpdate()->firstOrFail();
             // iOS may fetch the tail of the file more than once; record the first completion only.
-            if ($installation->status === InstallationStatus::ManifestFetched) {
+            if (in_array($installation->status, [InstallationStatus::ManifestFetched, InstallationStatus::Authorized], true)) {
                 $this->event($installation, 'DOWNLOAD_COMPLETED', request: $request);
                 $this->states->transition($installation, InstallationStatus::Delivered, actor: Actor::user($installation->user), extra: ['delivered_at' => now()]);
             }

@@ -143,10 +143,16 @@ class SigningService
      */
     private function sharedTeamFor(AppArtifact $artifact, Device $device, bool $bootstrap): ?int
     {
-        // Relay-hook apps (MAX) are signed per device: their build carries the device's UDID in
-        // the profile, which the notification relay reads to tie the install to a subscription.
+        // Relay-hook apps (MAX, Yaqin) are signed per device: their build carries the device's UDID
+        // in the profile, which the notification relay reads to tie the install to a subscription. A
+        // shared (team) build has no single UDID, so its relay can register but the server cannot
+        // match it to a subscription or queue its pending notifications — it must be per device.
+        // isAvitoRelayHook is device-gated: only the Avito test UDID(s) get a per-device build (which
+        // carries AvitoRelay.dylib); every other device keeps the normal shared Avito build.
         if ($bootstrap || $artifact->app?->is_storefront || ! config('storefront.signing.shared_builds', true)
-            || app(CompatShim::class)->isRelayHook($artifact)) {
+            || app(CompatShim::class)->isRelayHook($artifact)
+            || app(CompatShim::class)->isYaqinRelayHook($artifact)
+            || app(CompatShim::class)->isAvitoRelayHook($artifact, $device->udid_encrypted)) {
             return null;
         }
         $registration = $device->latestRegistration()->first();
@@ -408,7 +414,12 @@ class SigningService
     {
         // Per-device builds of an instant-certificate team also go as packs: one small patch per device.
         $external = ! $build->isShared() && $build->profile?->team?->isExternal() === true;
-        if (! config('storefront.signing.delta_builds.enabled') || (! $build->isShared() && ! $external) || $build->bootstrap_claim_encrypted !== null) {
+        // Per-device builds of an app explicitly switched to delta (app.delta_builds_at set) also go
+        // as packs: one small per-device patch over the shared core. The composed IPA is byte-for-byte
+        // the full per-device sign (same profile/UDID, same injected dylibs), so relay-hook apps keep
+        // working — only the storage/transfer shrinks. Opt-in per app so nothing else changes.
+        $perDeviceOptIn = ! $build->isShared() && $artifact->app?->delta_builds_at !== null;
+        if (! config('storefront.signing.delta_builds.enabled') || (! $build->isShared() && ! $external && ! $perDeviceOptIn) || $build->bootstrap_claim_encrypted !== null) {
             return false;
         }
         if (! (self::deltaV2() ? self::deltaFits($artifact) : self::deltaSized($artifact))) {
@@ -469,6 +480,20 @@ class SigningService
      */
     public function storeSignedFile(PipelineJob $job, Runner $runner, $body, string $format = SignedBuild::FORMAT_FULL): array
     {
+        $upload = $this->receiveSignedFile($job, $runner, $body, $format);
+        $upload->persist();
+
+        return $upload->summary();
+    }
+
+    /**
+     * Reads the runner's upload to a local file and hashes it; persist() then writes it to object
+     * storage. The controller answers the runner in between: a large build took longer to reach the
+     * bucket (Contabo, a few MB/s) than the runner waits for an answer (120 s), so it gave up and
+     * uploaded the same build again, four times, and the customer's app was never signed.
+     */
+    public function receiveSignedFile(PipelineJob $job, Runner $runner, $body, string $format = SignedBuild::FORMAT_FULL): PendingSignedUpload
+    {
         $build = $this->assertOwner($job, $runner);
         $delta = in_array($format, self::deltaFormats(), true);
         $path = 'signed/'.$build->public_id.($delta ? '.pack' : '.ipa');
@@ -487,39 +512,70 @@ class SigningService
                 $size += strlen($chunk);
                 fwrite($temporary, $chunk);
             }
-            $sha256 = hash_final($context);
-            $disk = Storage::disk('signed');
-            // Object storage occasionally fails a large multipart write under load; one bad
-            // part should not fail the whole sign (the runner would re-sign from scratch).
-            for ($attempt = 1; ; $attempt++) {
-                try {
-                    rewind($temporary);
-                    if ($disk->put($path, $temporary) === false) {
-                        throw new RuntimeException("Unable to write file at location: {$path}.");
-                    }
-
-                    break;
-                } catch (\Throwable $exception) {
-                    if ($attempt >= 3) {
-                        throw $exception;
-                    }
-                    report($exception);
-                    usleep($attempt * 500_000);
-                }
-            }
-            app(ArtifactFileCache::class)->store($disk, $path, $sha256, $size, $temporary);
-        } finally {
+        } catch (\Throwable $exception) {
             fclose($temporary);
             @unlink($temporaryPath);
+            throw $exception;
         }
+
+        return new PendingSignedUpload($this, $job, $build, $path, $format, hash_final($context), $size, $temporary, $temporaryPath);
+    }
+
+    /**
+     * Writes a received build to object storage and records it on the build. Called by
+     * PendingSignedUpload::persist(), which owns the temporary file.
+     *
+     * @param  resource  $temporary
+     */
+    public function persistSignedFile(PipelineJob $job, SignedBuild $build, string $path, string $format, string $sha256, int $size, $temporary): void
+    {
+        $disk = Storage::disk('signed');
+        // Object storage occasionally fails a large multipart write under load; one bad
+        // part should not fail the whole sign (the runner would re-sign from scratch).
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                rewind($temporary);
+                if ($disk->put($path, $temporary) === false) {
+                    throw new RuntimeException("Unable to write file at location: {$path}.");
+                }
+
+                break;
+            } catch (\Throwable $exception) {
+                if ($attempt >= 3) {
+                    throw $exception;
+                }
+                report($exception);
+                usleep($attempt * 500_000);
+            }
+        }
+        app(ArtifactFileCache::class)->store($disk, $path, $sha256, $size, $temporary);
         // A retried build may have had an earlier file reclaimed; this one is live again.
         $build->forceFill([
             'storage_path' => $path, 'format' => $format, 'delivered_size' => null, 'sha256' => $sha256, 'size_bytes' => $size,
             'delta_core_id' => null, 'purged_at' => null, 'last_used_at' => now(),
         ])->save();
         $this->jobs->extendLease($job, self::LEASE_SECONDS);
+    }
 
-        return ['sha256' => $sha256, 'size_bytes' => $size];
+    /** Where the state of a build's upload to object storage is kept while it runs. */
+    public static function uploadStateKey(SignedBuild $build): string
+    {
+        return 'signing:upload:'.$build->id;
+    }
+
+    /**
+     * Waits (bounded) for this build's upload to reach object storage. Returns the final state:
+     * 'done', 'failed' or still 'pending'; null when no upload was in flight (stored synchronously).
+     */
+    private function awaitSignedUpload(SignedBuild $build): ?string
+    {
+        $key = self::uploadStateKey($build);
+        $deadline = microtime(true) + (float) config('storefront.signing.upload_wait_seconds', 100);
+        while (($state = Cache::get($key)) === 'pending' && microtime(true) < $deadline) {
+            usleep(500_000);
+        }
+
+        return $state;
     }
 
     /**
@@ -531,6 +587,21 @@ class SigningService
         $attempt = $this->jobs->currentAttempt($job) ?? throw new RuntimeException('Leased job has no attempt.');
         $actor = Actor::worker($runner->key_id);
 
+        if ($result['status'] === 'succeeded') {
+            $upload = $this->awaitSignedUpload($build);
+            if ($upload === 'pending') {
+                // Still on its way to object storage: the runner retries its success report (never a 409,
+                // which it would take for "already recorded").
+                throw new ApiException(ErrorCode::ServiceUnavailable, 'The build is still being stored.');
+            }
+            if ($upload === 'failed') {
+                // The build never reached object storage: sign it again rather than deliver nothing.
+                $result = ['status' => 'failed', 'error_code' => 'UPLOAD_STORE_FAILED', 'error_message' => 'The signed build could not be stored.', 'retryable' => true];
+                Cache::forget(self::uploadStateKey($build));
+            } else {
+                $build->refresh();
+            }
+        }
         if ($result['status'] === 'succeeded') {
             if ($build->storage_path === null || $build->sha256 === null || ! hash_equals($build->sha256, strtolower((string) ($result['sha256'] ?? '')))
                 || $build->format !== ($result['format'] ?? SignedBuild::FORMAT_FULL)) {

@@ -14,11 +14,58 @@
 #import <execinfo.h>
 #import <fcntl.h>
 #import <signal.h>
+#import <string.h>
 #import <sys/sysctl.h>
 #import <unistd.h>
+#import <mach-o/dyld.h>
+#import <mach-o/getsect.h>
 
 #define RS_TELEMETRY_URL @"https://ruappstore.com/api/v1/telemetry/launch"
-#define RS_SHIM_VERSION @"4"
+#define RS_SHIM_VERSION @"5"
+
+// The Swift runtime (and libsystem's abort path) leaves the human-readable reason for a fatal
+// error — "Fatal error: Unexpectedly found nil…", a failed `try!`'s thrown error, a precondition
+// message — in a `__crash_info` section of some loaded image, where the OS crash reporter reads
+// it. A bare SIGTRAP/SIGABRT backtrace does not say which; this does. Layout from <CrashReporter>.
+struct rs_crash_annotations {
+    uint64_t version;
+    uint64_t message;          // const char *
+    uint64_t signature_string;
+    uint64_t backtrace;
+    uint64_t message2;         // const char *
+    uint64_t thread;
+    uint64_t dialog_mode;
+    uint64_t abort_cause;
+};
+
+// Async-signal-safe: walks already-mapped images and copies the first crash message it finds.
+// getsectiondata applies the image slide itself; we only dereference in-memory pointers.
+static void RSCopyCrashMessage(char *out, size_t cap) {
+    if (cap == 0) return;
+    out[0] = '\0';
+    uint32_t images = _dyld_image_count();
+    for (uint32_t i = 0; i < images; i++) {
+        const struct mach_header *header = _dyld_get_image_header(i);
+        if (header == NULL) continue;
+        unsigned long size = 0;
+        uint8_t *data = getsectiondata((const struct mach_header_64 *)header, "__DATA", "__crash_info", &size);
+        if (data == NULL) {
+            data = getsectiondata((const struct mach_header_64 *)header, "__DATA_DIRTY", "__crash_info", &size);
+        }
+        if (data == NULL || size < sizeof(struct rs_crash_annotations)) continue;
+        const struct rs_crash_annotations *ann = (const struct rs_crash_annotations *)(void *)data;
+        const char *message = (const char *)(uintptr_t)ann->message;
+        if (message == NULL || message[0] == '\0') message = (const char *)(uintptr_t)ann->message2;
+        if (message != NULL && message[0] != '\0') {
+            strlcpy(out, message, cap);
+            // The pending file is line-based (kind / detail / backtrace); keep the message one line.
+            for (size_t j = 0; out[j] != '\0'; j++) {
+                if (out[j] == '\n' || out[j] == '\r') out[j] = ' ';
+            }
+            return;
+        }
+    }
+}
 
 static char gPendingPath[1024];              // Written from a signal handler: a plain C path.
 static volatile sig_atomic_t gReported;      // Something was written for this launch already.
@@ -68,7 +115,17 @@ static const char *RSSignalName(int signal) {
 static void RSSignalHandler(int signal, siginfo_t *info, void *context) {
     if (!gReported) {
         gReported = 1;
-        RSWritePending("CRASHED", RSSignalName(signal));
+        // Signal name, plus the Swift/libsystem fatal message when the runtime recorded one, so the
+        // report names the real cause (e.g. a failed `try! Realm(...)`) rather than a bare signal.
+        char detail[1024];
+        strlcpy(detail, RSSignalName(signal), sizeof(detail));
+        char message[768];
+        RSCopyCrashMessage(message, sizeof(message));
+        if (message[0] != '\0') {
+            strlcat(detail, " | ", sizeof(detail));
+            strlcat(detail, message, sizeof(detail));
+        }
+        RSWritePending("CRASHED", detail);
     }
     // Hand the signal back to whoever had it before, then to the system.
     for (size_t i = 0; i < sizeof(gSignals) / sizeof(gSignals[0]); i++) {

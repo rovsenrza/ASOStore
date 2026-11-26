@@ -141,6 +141,34 @@ class PipelineJobService
     }
 
     /**
+     * The Laravel queue gave up on the job (its own attempt limit, PipelineQueueJob::$tries) while
+     * the pipeline job still waits for another run. Postponements do not count against
+     * max_attempts, so a job postponed past $tries (2026-11-17: twenty App Store Connect 5xx in a
+     * row) stayed QUEUED with no queue message left to run it, and every install that later
+     * joined its build waited for ever. Closes it as failed for good. Returns false when the job
+     * had already finished or belongs to a runner.
+     */
+    public function abandon(PipelineJob $job, Throwable $error): bool
+    {
+        $job->refresh();
+        if ($job->lease_owner !== null) {
+            return false;
+        }
+        $attempt = match ($job->status) {
+            PipelineJobStatus::Queued, PipelineJobStatus::FailedRetryable => $this->start($job, 'queue:gave-up'),
+            PipelineJobStatus::Running => $job->attempts()->whereNull('finished_at')->latest('id')->first()
+                ?? $job->attempts()->create(['attempt' => $job->attempt, 'worker' => 'unknown', 'started_at' => $job->started_at ?? now()]),
+            default => null,
+        };
+        if ($attempt === null) {
+            return false;
+        }
+        $job->forceFill(['max_attempts' => $job->attempt])->save();
+
+        return $this->fail($job, $attempt, $error) === false;
+    }
+
+    /**
      * The work asked to wait (e.g. Apple rate limiting). The attempt is closed
      * without counting against the retry budget.
      */

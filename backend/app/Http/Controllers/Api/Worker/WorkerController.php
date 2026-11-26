@@ -34,7 +34,7 @@ class WorkerController extends Controller
     {
         $data = $request->validate([
             'version' => ['nullable', 'string', 'max:32'],
-            'identities' => ['nullable', 'array', 'max:50'],
+            'identities' => ['nullable', 'array', 'max:2000'],
             'identities.*.sha1' => ['required', 'string', 'regex:/^[A-Fa-f0-9]{40}$/'],
             'identities.*.serial_number' => ['required', 'string', 'max:64'],
             'identities.*.team_identifier' => ['required', 'string', 'max:20'],
@@ -117,14 +117,26 @@ class WorkerController extends Controller
         if (! in_array($format, [SignedBuild::FORMAT_FULL, ...SigningService::deltaFormats()], true)) {
             throw new ApiException(ErrorCode::ValidationFailed, details: ['format' => 'Unknown build format.']);
         }
-        $stored = $this->signing->storeSignedFile($model, $this->runner($request), $body, $format);
+        $upload = $this->signing->receiveSignedFile($model, $this->runner($request), $body, $format);
 
         // The signature covered the declared hash; the streamed bytes must match it.
-        if (! hash_equals(strtolower((string) $request->header('X-Content-SHA256')), $stored['sha256'])) {
-            throw new ApiException(ErrorCode::UploadCorrupt, details: $stored);
+        if (! hash_equals(strtolower((string) $request->header('X-Content-SHA256')), $upload->sha256)) {
+            $upload->discard();
+            throw new ApiException(ErrorCode::UploadCorrupt, details: $upload->summary());
         }
 
-        return ApiResponse::ok($stored, 201);
+        // Answer now and write to object storage once the response is out (PHP-FPM sends it before
+        // the terminating callbacks run): the runner's result waits until the build is stored.
+        $upload->markPending();
+        app()->terminating(function () use ($upload) {
+            try {
+                $upload->persist();
+            } catch (\Throwable $exception) {
+                report($exception);
+            }
+        });
+
+        return ApiResponse::ok($upload->summary(), 201);
     }
 
     /**
