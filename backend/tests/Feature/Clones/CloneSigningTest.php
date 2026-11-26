@@ -1,6 +1,7 @@
 <?php
 
-use App\Enums\AppleTeamStatus;
+use App\Enums\AppleDeviceStatus;
+use App\Services\Apple\AppleDevice;
 use App\Enums\ArtifactStatus;
 use App\Enums\DeviceRegistrationStatus;
 use App\Enums\SignedBuildStatus;
@@ -16,9 +17,11 @@ use App\Models\Runner;
 use App\Models\SignedBuild;
 use App\Models\SigningProfile;
 use App\Services\Signing\CompatShim;
+use App\Services\Signing\SignatureVerifier;
 use App\Services\Signing\SigningService;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Tests\Support\IpaBuilder;
 use Tests\Support\ScriptedApple;
 
 beforeEach(function () {
@@ -39,11 +42,14 @@ beforeEach(function () {
         'storefront.signing.relay_hook.tg_path' => $this->tgFile,
     ]);
 
-    $entitlements = ['aps-environment' => 'production'];
+    // keychain-access-groups makes the original need the compat shim (CompatShim::needsShim).
+    $entitlements = ['aps-environment' => 'production', 'keychain-access-groups' => ['$(AppIdentifierPrefix)com.ruappstore.vk']];
     $this->catalogApp = CatalogApp::factory()->create(['bundle_identifier' => 'com.ruappstore.vk']);
     $this->artifact = AppArtifact::factory()->for($this->catalogApp, 'app')->create([
         'status' => ArtifactStatus::Published,
         'bundle_identifier' => 'com.ruappstore.vk',
+        'version' => '1.0.0',
+        'build_number' => '42',
         'inspection' => [
             'entitlements' => $entitlements,
             'bundle' => ['path' => 'Payload/VK.app'],
@@ -60,6 +66,10 @@ beforeEach(function () {
         'device_id' => $this->device->id, 'apple_team_id' => $this->team->id, 'membership_year_id' => $year->id, 'udid_hash' => $this->device->udid_hash,
         'device_family' => 'IPHONE', 'status' => DeviceRegistrationStatus::Eligible,
     ])->forceFill(['apple_device_id' => 'APPLE-DEV1'])->save();
+
+    // Apple lists this device, so the profiles the scripted Apple makes carry its UDID (the verifier checks it).
+    $udid = (string) $this->device->udid_encrypted;
+    $this->apple->known[$udid] = new AppleDevice('APPLE-DEV1', $udid, AppleDeviceStatus::Enabled);
 
     $this->makeClone = fn (int $number, string $name = 'VK 2'): AppClone => AppClone::factory()->create([
         'user_id' => $this->device->user_id, 'device_id' => $this->device->id, 'app_id' => $this->catalogApp->id,
@@ -141,11 +151,12 @@ it('makes a new build when the clone is renamed or gets a new icon', function ()
 it('leases a clone with its rebrand, keychain group, no relay and the clone\'s own profiles', function () {
     $disk = Storage::disk('artifacts');
     $icons = [];
+    $sha = str_repeat('b', 64);
     foreach (SigningService::CLONE_ICON_NAMES as $i => $name) {
         $icons[$name] = "PNG-{$i}";
-        $disk->put('clones/'.$this->clone->public_id.'/'.$name, $icons[$name]);
+        $disk->put("clones/{$this->clone->public_id}/{$sha}/{$name}", $icons[$name]);
     }
-    $this->clone->forceFill(['display_name' => 'Work', 'icon_path' => 'clones/'.$this->clone->public_id, 'icon_sha256' => str_repeat('b', 64)])->save();
+    $this->clone->forceFill(['display_name' => 'Work', 'icon_path' => "clones/{$this->clone->public_id}/{$sha}", 'icon_sha256' => $sha])->save();
 
     $build = app(SigningService::class)->requestBuild($this->artifact, $this->device, clone: $this->clone->fresh());
     $lease = ($this->leaseOf)($build);
@@ -156,7 +167,7 @@ it('leases a clone with its rebrand, keychain group, no relay and the clone\'s o
         ->and($lease['rebrand']['display_name'])->toBe('Work')
         ->and(array_column($lease['rebrand']['icons'], 'name'))->toBe(SigningService::CLONE_ICON_NAMES)
         ->and(array_map(fn ($icon) => base64_decode($icon['content']), $lease['rebrand']['icons']))->toBe(array_values($icons))
-        // Only the shim: the TG relay the original carries is not injected into a clone.
+        // The shim only: the TG relay the original carries is not injected into a clone.
         ->and(array_column($lease['inject_dylibs'], 'name'))->toBe([CompatShim::NAME])
         ->and(base64_decode($lease['inject_dylibs'][0]['content']))->toBe('SHIM-BYTES');
 
@@ -197,15 +208,226 @@ it('leaves the lease of the original unchanged', function () {
         ->and($lease['bundle_identifier'])->toBe('com.ruappstore.vk')
         ->and(array_column($lease['nested'], 'bundle_identifier'))->toBe(['com.ruappstore.vk.share', 'com.ruappstore.vk.widget'])
         // The original still carries its relay.
-        ->and(array_column($lease['inject_dylibs'], 'name'))->toBe([CompatShim::TG_RELAY_NAME]);
+        ->and(array_column($lease['inject_dylibs'], 'name'))->toBe([CompatShim::NAME, CompatShim::TG_RELAY_NAME]);
 });
 
-it('gives a clone only the shim from CompatShim::dylibsFor', function () {
+it('keeps the icon a build was keyed on when the clone\'s icon changes before the lease', function () {
+    $disk = Storage::disk('artifacts');
+    $old = str_repeat('1', 64);
+    $new = str_repeat('2', 64);
+    foreach (SigningService::CLONE_ICON_NAMES as $name) {
+        $disk->put("clones/{$this->clone->public_id}/{$old}/{$name}", 'OLD');
+        $disk->put("clones/{$this->clone->public_id}/{$new}/{$name}", 'NEW');
+    }
+    $this->clone->forceFill(['icon_path' => "clones/{$this->clone->public_id}/{$old}", 'icon_sha256' => $old])->save();
+    $build = app(SigningService::class)->requestBuild($this->artifact, $this->device, clone: $this->clone->fresh());
+    $this->clone->forceFill(['icon_path' => "clones/{$this->clone->public_id}/{$new}", 'icon_sha256' => $new])->save();
+
+    $icons = ($this->leaseOf)($build)['rebrand']['icons'];
+    expect(array_unique(array_map(fn ($icon) => base64_decode($icon['content']), $icons)))->toBe(['OLD']);
+});
+
+/** A bare artifact for the original's dylib set (CompatShim only reads its bundle ID and inspection). */
+function shimArtifact(string $bundle, array $entitlements = ['keychain-access-groups' => ['x']], array $nested = []): AppArtifact
+{
+    return AppArtifact::factory()->make(['bundle_identifier' => $bundle, 'inspection' => ['entitlements' => $entitlements, 'nested_bundles' => $nested]]);
+}
+
+function dylibFile(string $bytes): string
+{
+    $path = tempnam(sys_get_temp_dir(), 'dy');
+    file_put_contents($path, $bytes);
+
+    return $path;
+}
+
+it('gives a clone the original\'s dylibs minus the push relays', function () {
     $shim = app(CompatShim::class);
 
-    expect(array_column($shim->dylibsFor($this->artifact, null, true), 'name'))->toBe([CompatShim::NAME])
-        ->and(array_column($shim->dylibsFor($this->artifact), 'name'))->toBe([CompatShim::TG_RELAY_NAME]);
+    // Telegram: shim + TG relay -> shim only.
+    $tg = shimArtifact('com.ruappstore.vk');
+    expect(array_column($shim->dylibsFor($tg), 'name'))->toBe([CompatShim::NAME, CompatShim::TG_RELAY_NAME])
+        ->and(array_column($shim->dylibsFor($tg, null, true), 'name'))->toBe([CompatShim::NAME]);
+
+    // Yaqin and Avito relays are dropped too.
+    $yaqinFile = dylibFile('YAQIN');
+    $avitoFile = dylibFile('AVITO');
+    config([
+        'storefront.signing.relay_hook.yaqin_bundle_ids' => ['uz.yaqin.app'], 'storefront.signing.relay_hook.yaqin_path' => $yaqinFile,
+        'storefront.signing.relay_hook.avito_bundle_ids' => ['ru.patrolkit'], 'storefront.signing.relay_hook.avito_path' => $avitoFile,
+        'storefront.signing.relay_hook.avito_relay_udids' => ['UDID-AVITO'],
+    ]);
+    $yaqin = shimArtifact('uz.yaqin.app');
+    $avito = shimArtifact('ru.patrolkit');
+    expect(array_column($shim->dylibsFor($yaqin), 'name'))->toContain(CompatShim::YAQIN_RELAY_NAME)
+        ->and(array_column($shim->dylibsFor($yaqin, null, true), 'name'))->toBe([CompatShim::NAME])
+        ->and(array_column($shim->dylibsFor($avito, 'UDID-AVITO'), 'name'))->toContain(CompatShim::AVITO_RELAY_NAME)
+        ->and(array_column($shim->dylibsFor($avito, 'UDID-AVITO', true), 'name'))->toBe([CompatShim::NAME]);
+    @unlink($yaqinFile);
+    @unlink($avitoFile);
 
     config(['storefront.signing.compat_shim.enabled' => false]);
-    expect($shim->dylibsFor($this->artifact, null, true))->toBe([]);
+    expect(array_column($shim->dylibsFor($tg, null, true), 'name'))->toBe([]);
 });
+
+it('gives a VK clone the Face-ID-only dylib, never the full relay', function () {
+    $full = dylibFile('VK-FULL');
+    $faceId = dylibFile('VK-FACEID');
+    config([
+        'storefront.signing.relay_hook.vk_bundle_ids' => ['com.vk.vkclient'],
+        'storefront.signing.relay_hook.vk_path' => $full,
+        'storefront.signing.relay_hook.vk_faceid_path' => $faceId,
+        'storefront.signing.relay_hook.vk_full_relay_udids' => ['UDID-VK'],
+    ]);
+    $shim = app(CompatShim::class);
+    $vk = shimArtifact('com.vk.vkclient');
+    $content = fn (array $dylibs) => array_column($dylibs, 'content', 'name');
+
+    // The original on a full-relay device carries the full relay; its clone the Face-ID-only build under the same name.
+    expect(base64_decode($content($shim->dylibsFor($vk, 'UDID-VK'))[CompatShim::VK_RELAY_NAME]))->toBe('VK-FULL')
+        ->and(array_column($shim->dylibsFor($vk, 'UDID-VK', true), 'name'))->toBe([CompatShim::NAME, CompatShim::VK_RELAY_NAME])
+        ->and(base64_decode($content($shim->dylibsFor($vk, 'UDID-VK', true))[CompatShim::VK_RELAY_NAME]))->toBe('VK-FACEID');
+
+    // Even with the relay switched on for everyone.
+    config(['storefront.signing.relay_hook.vk_relay_all' => true]);
+    expect(base64_decode($content($shim->dylibsFor($vk, 'UDID-VK', true))[CompatShim::VK_RELAY_NAME]))->toBe('VK-FACEID');
+    @unlink($full);
+    @unlink($faceId);
+});
+
+it('keeps the non-relay fixes in a clone: VTBUnmask, AEAntibot, sideload bypass, MAX features and glass', function () {
+    $shim = app(CompatShim::class);
+    $dir = sys_get_temp_dir().'/vtb-'.uniqid();
+    mkdir($dir);
+    file_put_contents($dir.'/VTBUnmask-com.vtb.app.dylib', 'VTB');
+    $files = ['relay' => dylibFile('MAX'), 'features' => dylibFile('FEAT'), 'glass' => dylibFile('GLASS')];
+    config([
+        'storefront.signing.deceptium_unmask.bundle_ids' => ['com.vtb.app'], 'storefront.signing.deceptium_unmask.dir' => $dir,
+        'storefront.signing.relay_hook.bundle_ids' => ['ru.oneme.app'], 'storefront.signing.relay_hook.path' => $files['relay'],
+        'storefront.signing.relay_hook.features_path' => $files['features'], 'storefront.signing.relay_hook.glass_path' => $files['glass'],
+    ]);
+
+    $vtb = shimArtifact('com.vtb.app');
+    expect(array_column($shim->dylibsFor($vtb, null, true), 'name'))->toBe([CompatShim::NAME, CompatShim::VTB_UNMASK_NAME])
+        ->and(array_column($shim->dylibsFor($vtb, null, true), 'name'))->toBe(array_column($shim->dylibsFor($vtb), 'name'));
+
+    $max = shimArtifact('ru.oneme.app');
+    expect(array_column($shim->dylibsFor($max), 'name'))->toBe([CompatShim::NAME, CompatShim::RELAY_NAME, CompatShim::FEATURES_NAME, CompatShim::GLASS_NAME])
+        ->and(array_column($shim->dylibsFor($max, null, true), 'name'))->toBe([CompatShim::NAME, CompatShim::FEATURES_NAME, CompatShim::GLASS_NAME]);
+
+    config(['storefront.signing.sideload_bypass.bundle_ids' => ['com.bypass.app'], 'storefront.signing.sideload_bypass.dir' => $dir]);
+    foreach (CompatShim::SIDELOAD_BYPASS_NAMES as $name) {
+        file_put_contents($dir.'/'.$name, 'BYPASS');
+    }
+    $bypass = shimArtifact('com.bypass.app');
+    expect(array_column($shim->dylibsFor($bypass, null, true), 'name'))->toBe(CompatShim::SIDELOAD_BYPASS_NAMES);
+
+    array_map('unlink', glob($dir.'/*'));
+    rmdir($dir);
+    array_map('unlink', $files);
+});
+
+it('injects the shim into a clone\'s extensions when only a push relay kept the original out', function () {
+    $relay = dylibFile('MAX');
+    config([
+        'storefront.signing.relay_hook.bundle_ids' => ['ru.oneme.app'], 'storefront.signing.relay_hook.path' => $relay,
+        // No MAX features/glass dylibs here, so the relay is the only extra dylib.
+        'storefront.signing.relay_hook.features_path' => '/nonexistent/f.dylib', 'storefront.signing.relay_hook.glass_path' => '/nonexistent/g.dylib',
+    ]);
+    $shim = app(CompatShim::class);
+    $max = shimArtifact('ru.oneme.app', ['keychain-access-groups' => ['x']], [
+        ['type' => 'extension', 'path' => 'Payload/M.app/PlugIns/Share.appex', 'bundle_identifier' => 'ru.oneme.app.share', 'entitlements' => ['com.apple.security.application-groups' => ['group.ru.oneme']]],
+    ]);
+
+    expect($shim->injectsIntoExtensions($max))->toBeFalse()
+        ->and($shim->injectsIntoExtensions($max, true))->toBeTrue();
+    @unlink($relay);
+});
+
+it('puts the clone flag into the lease\'s inject_into_extensions', function () {
+    $relay = dylibFile('MAX');
+    config([
+        'storefront.signing.relay_hook.bundle_ids' => ['com.ruappstore.vk'], 'storefront.signing.relay_hook.path' => $relay,
+        'storefront.signing.relay_hook.tg_bundle_ids' => [],
+        'storefront.signing.relay_hook.features_path' => '/nonexistent/f.dylib', 'storefront.signing.relay_hook.glass_path' => '/nonexistent/g.dylib',
+    ]);
+    $inspection = $this->artifact->inspection;
+    $inspection['nested_bundles'][0]['entitlements'] = ['com.apple.security.application-groups' => ['group.com.ruappstore.vk']];
+    $this->artifact->forceFill(['inspection' => $inspection])->save();
+    config(['storefront.signing.shared_builds' => false]);
+
+    $signing = app(SigningService::class);
+    $clone = ($this->leaseOf)($signing->requestBuild($this->artifact, $this->device, clone: $this->clone));
+    expect($clone['inject_into_extensions'])->toBeTrue()
+        ->and(array_column($clone['inject_dylibs'], 'name'))->toBe([CompatShim::NAME]);
+    @unlink($relay);
+});
+
+it('verifies a clone build signed under the clone\'s IDs', function () {
+    $lease = ($this->leaseOf)(app(SigningService::class)->requestBuild($this->artifact, $this->device, clone: $this->clone));
+    $team = $this->team->apple_team_id;
+    $main = SigningProfile::query()->where('device_id', $this->device->id)->where('bundle_identifier', 'com.ruappstore.vk.c2')->firstOrFail();
+    $share = SigningProfile::query()->where('device_id', $this->device->id)->where('bundle_identifier', 'com.ruappstore.vk.c2.share')->firstOrFail();
+    $widget = SigningProfile::query()->where('device_id', $this->device->id)->where('bundle_identifier', 'com.ruappstore.vk.c2.widget')->firstOrFail();
+    $build = SignedBuild::query()->where('public_id', $lease['signed_build_id'])->firstOrFail();
+
+    $ipa = IpaBuilder::app('com.ruappstore.vk.c2')
+        ->withAppFile('embedded.mobileprovision', base64_decode($main->content_encrypted))
+        ->executable(IpaBuilder::machO(entitlements: ['application-identifier' => "{$team}.com.ruappstore.vk.c2"]))
+        ->withExtension('Share', 'com.ruappstore.vk.c2.share', profile: base64_decode($share->content_encrypted))
+        ->withExtension('Widget', 'com.ruappstore.vk.c2.widget', profile: base64_decode($widget->content_encrypted))
+        ->build();
+
+    expect(verifyCloneBuild($build, $ipa))->toBe('DELIVERABLE');
+});
+
+it('rejects a clone build that kept the original\'s IDs', function () {
+    $lease = ($this->leaseOf)(app(SigningService::class)->requestBuild($this->artifact, $this->device, clone: $this->clone));
+    $team = $this->team->apple_team_id;
+    $main = SigningProfile::query()->where('device_id', $this->device->id)->where('bundle_identifier', 'com.ruappstore.vk.c2')->firstOrFail();
+    $build = SignedBuild::query()->where('public_id', $lease['signed_build_id'])->firstOrFail();
+
+    // The app re-identified to the clone but an extension left on the original's ID.
+    $ipa = IpaBuilder::app('com.ruappstore.vk.c2')
+        ->withAppFile('embedded.mobileprovision', base64_decode($main->content_encrypted))
+        ->executable(IpaBuilder::machO(entitlements: ['application-identifier' => "{$team}.com.ruappstore.vk.c2"]))
+        ->withExtension('Share', 'com.ruappstore.vk.share')
+        ->withExtension('Widget', 'com.ruappstore.vk.widget')
+        ->build();
+    expect(verifyCloneBuild($build, $ipa))->toBe('EXTENSION_ID_CHANGED');
+});
+
+it('rejects a clone build whose app carries the original\'s bundle ID', function () {
+    $lease = ($this->leaseOf)(app(SigningService::class)->requestBuild($this->artifact, $this->device, clone: $this->clone));
+    $build = SignedBuild::query()->where('public_id', $lease['signed_build_id'])->firstOrFail();
+
+    $ipa = IpaBuilder::app('com.ruappstore.vk')->build();
+    expect(verifyCloneBuild($build, $ipa))->toBe('BUNDLE_ID_CHANGED');
+});
+
+it('rejects a clone build whose application-identifier is not the clone\'s', function () {
+    $lease = ($this->leaseOf)(app(SigningService::class)->requestBuild($this->artifact, $this->device, clone: $this->clone));
+    $team = $this->team->apple_team_id;
+    $main = SigningProfile::query()->where('device_id', $this->device->id)->where('bundle_identifier', 'com.ruappstore.vk.c2')->firstOrFail();
+    $share = SigningProfile::query()->where('device_id', $this->device->id)->where('bundle_identifier', 'com.ruappstore.vk.c2.share')->firstOrFail();
+    $widget = SigningProfile::query()->where('device_id', $this->device->id)->where('bundle_identifier', 'com.ruappstore.vk.c2.widget')->firstOrFail();
+    $build = SignedBuild::query()->where('public_id', $lease['signed_build_id'])->firstOrFail();
+
+    $ipa = IpaBuilder::app('com.ruappstore.vk.c2')
+        ->withAppFile('embedded.mobileprovision', base64_decode($main->content_encrypted))
+        ->executable(IpaBuilder::machO(entitlements: ['application-identifier' => "{$team}.com.ruappstore.vk"]))
+        ->withExtension('Share', 'com.ruappstore.vk.c2.share', profile: base64_decode($share->content_encrypted))
+        ->withExtension('Widget', 'com.ruappstore.vk.c2.widget', profile: base64_decode($widget->content_encrypted))
+        ->build();
+    expect(verifyCloneBuild($build, $ipa))->toBe('ENTITLEMENTS_MISMATCH');
+});
+
+/** Hands a signed IPA to the verifier as the runner would have, and returns its verdict. */
+function verifyCloneBuild(SignedBuild $build, string $ipa): string
+{
+    $path = 'builds/'.$build->public_id.'.ipa';
+    Storage::disk('signed')->put($path, $ipa);
+    $build->forceFill(['status' => SignedBuildStatus::Signed, 'storage_path' => $path, 'sha256' => hash('sha256', $ipa), 'size_bytes' => strlen($ipa)])->save();
+
+    return app(SignatureVerifier::class)->verify($build->fresh());
+}

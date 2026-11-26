@@ -59,7 +59,7 @@ class SigningService
     /** Where a delta pack keeps its manifest (docs/adr/DELTA_BUILDS.md, DELTA_V3.md). */
     private const PACK_MANIFEST = 'Payload/.delta-manifest.json';
 
-    /** The icon files a clone's lease carries (scripts/rebrand-ipa.py ICON_FILES), under its icon_path. */
+    /** The icon files a clone's lease carries (scripts/rebrand-ipa.py ICON_FILES), under clones/<public_id>/<icon sha256>/ on the artifacts disk. */
     public const CLONE_ICON_NAMES = [
         'RuStoreIcon60x60@2x.png', 'RuStoreIcon60x60@3x.png', 'RuStoreIcon76x76@2x~ipad.png', 'RuStoreIcon83.5x83.5@2x~ipad.png',
     ];
@@ -377,7 +377,7 @@ class SigningService
         ];
         // A clone: its own name and icon, and a keychain group no other app holds.
         if ($clone !== null) {
-            $lease['rebrand'] = ['display_name' => $build->rebrand_name ?? $clone->display_name, 'icons' => $this->cloneIcons($clone)];
+            $lease['rebrand'] = ['display_name' => (string) $build->rebrand_name, 'icons' => $this->cloneIcons($build, $clone)];
             $lease['keychain_group'] = $profile->team->apple_team_id.'.'.$lease['bundle_identifier'];
         }
         // One-time storefront login code to embed in Info.plist (storefront builds only).
@@ -397,20 +397,23 @@ class SigningService
     }
 
     /**
-     * The clone's four home-screen icons for the lease: the PNGs under its icon_path on the artifacts
-     * disk, or none (the original icon stays) when it has no icon or a file is missing.
+     * The clone's four home-screen icons for the lease. Icons are content-addressed: the build's own
+     * rebrand_icon_sha256 names the directory `clones/<public_id>/<sha256>/` on the artifacts disk
+     * (CloneIcons writes the four files before it sets the clone's icon_sha256), so a build always
+     * carries the icon it was keyed on. None (the original icon stays) when the build has no icon or a
+     * file is missing.
      *
      * @return list<array{name: string, content: string}>
      */
-    private function cloneIcons(AppClone $clone): array
+    private function cloneIcons(SignedBuild $build, AppClone $clone): array
     {
-        if ($clone->icon_path === null || $clone->icon_path === '') {
+        if ($build->rebrand_icon_sha256 === null || $build->rebrand_icon_sha256 === '') {
             return [];
         }
         $disk = Storage::disk('artifacts');
         $icons = [];
         foreach (self::CLONE_ICON_NAMES as $name) {
-            $path = rtrim($clone->icon_path, '/').'/'.$name;
+            $path = "clones/{$clone->public_id}/{$build->rebrand_icon_sha256}/{$name}";
             $bytes = $disk->exists($path) ? $disk->get($path) : null;
             if (! is_string($bytes) || $bytes === '') {
                 Log::warning('signing.clone_icon_missing', ['clone' => $clone->public_id, 'path' => $path]);

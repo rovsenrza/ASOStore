@@ -49,6 +49,9 @@ class CompatShim
         'sideloadFixerLol.dylib',
     ];
 
+    /** The push-notification relays: not injected into a clone (it has no push). VKRelay is not here: a clone keeps its Face-ID-only variant. */
+    public const PUSH_RELAY_NAMES = [self::RELAY_NAME, self::AVITO_RELAY_NAME, self::YAQIN_RELAY_NAME, self::TG_RELAY_NAME];
+
     private ?string $encoded = null;
 
     public function enabled(): bool
@@ -57,17 +60,22 @@ class CompatShim
     }
 
     /**
-     * The dylibs to inject for one artifact, in the runner's lease shape. A clone gets only the
-     * shim (no relay, bypass or app-specific dylibs: it has no push, and its own keychain group).
+     * The dylibs to inject for one artifact, in the runner's lease shape. A clone gets the
+     * original's set minus the push relays (PUSH_RELAY_NAMES); VK's relay-named dylib stays, as the
+     * Face-ID-only variant.
      *
      * @return list<array{name: string, content: string}>
      */
     public function dylibsFor(AppArtifact $artifact, ?string $deviceUdid = null, bool $clone = false): array
     {
         if ($clone) {
-            $content = $this->enabled() && ! $this->skipped($artifact) ? $this->encoded() : null;
-
-            return $content !== null ? [['name' => self::NAME, 'content' => $content]] : [];
+            // A clone gets everything the original gets except the push relays (it has no push).
+            // The device is withheld on purpose: VK then gets its Face-ID-only variant (same name,
+            // no relay/call code), never the full relay, and Avito's per-device relay drops out.
+            return array_values(array_filter(
+                $this->dylibsFor($artifact),
+                fn (array $dylib) => ! in_array($dylib['name'], self::PUSH_RELAY_NAMES, true),
+            ));
         }
         // A build published «as is» is only re-signed: nothing of ours goes into it — except the
         // plain App-Group/keychain shim for the builds listed «as is + shim». Listed on purpose, so
