@@ -19,6 +19,8 @@ struct InstallButton: View {
     var canOpen = false
     let action: () -> Void
 
+    @Environment(\.installButtonOnSurface) private var onSurface
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .subheadline) private var compactHeight = 32.0
     @ScaledMetric(relativeTo: .subheadline) private var compactMinWidth = 92.0
 
@@ -59,16 +61,21 @@ struct InstallButton: View {
 
     private var button: some View {
         let look = presentation
-        return Button(action: action) {
+        return Button {
+            // A busy button keeps its look but ignores taps (VoiceOver activation included).
+            if !isBusy { action() }
+        } label: {
             label(look)
         }
         .buttonStyle(CapsuleButtonStyle(
             kind: look.look == .filled ? .filled : .tinted,
             size: size == .large ? .large : .compact,
             textColor: look.foreground.color,
-            disabledOpacity: look.foreground == .tertiary ? 1 : 0.45
+            disabledOpacity: look.foreground == .tertiary ? 1 : 0.45,
+            background: onSurface ? AppPalette.canvas : nil
         ))
-        .disabled(isBusy || !look.isEnabled)
+        .disabled(!look.isEnabled)
+        .allowsHitTesting(!isBusy)
         .accessibilityLabel("\(look.label) \(subject)")
         .accessibilityValue(isBusy ? "Загрузка" : "")
         .accessibilityHint(Self.hint(for: state))
@@ -82,12 +89,12 @@ struct InstallButton: View {
             Text(look.label)
                 .opacity(isBusy ? 0 : 1)
                 .overlay {
-                    if isBusy { ProgressView().controlSize(.small) }
+                    if isBusy { spinner(look).controlSize(.small) }
                 }
         case .large:
             HStack(spacing: AppSpacing.compact) {
                 if isBusy {
-                    ProgressView()
+                    spinner(look)
                 } else if let symbol = look.symbol {
                     Image(systemName: symbol)
                         .accessibilityHidden(true)
@@ -95,6 +102,11 @@ struct InstallButton: View {
                 Text(look.label)
             }
         }
+    }
+
+    private func spinner(_ look: Presentation) -> some View {
+        ProgressView()
+            .tint(look.look == .filled ? AppPalette.onAccent : AppPalette.accent)
     }
 
     // MARK: Preparing
@@ -107,7 +119,7 @@ struct InstallButton: View {
                 ProgressRing(progress: shown, lineWidth: 3)
                     .frame(width: 24, height: 24)
                     // The same slot as the button, so the row does not reflow.
-                    .frame(minWidth: compactMinWidth, minHeight: compactHeight)
+                    .frame(minWidth: compactMinWidth, minHeight: compactHeight, alignment: dynamicTypeSize.stacksRows ? .leading : .center)
                     .frame(minHeight: 44)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Подготовка \(subject)")
@@ -133,6 +145,12 @@ struct InstallButton: View {
         default: ""
         }
     }
+}
+
+extension EnvironmentValues {
+    /// The button sits on a `surface` card: tinted buttons use `canvas` behind the label, because
+    /// the translucent `fill` over `surface` gives the accent text only 4.0:1 in dark mode.
+    @Entry var installButtonOnSurface = false
 }
 
 // MARK: - Presentation

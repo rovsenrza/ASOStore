@@ -68,6 +68,7 @@ struct FeaturedCard: View {
         .buttonStyle(PressableStyle(scale: 0.98))
         .overlay(alignment: .bottomLeading) {
             AppActionButton(app: app)
+                .environment(\.installButtonOnSurface, true)
                 .padding(.leading, AppSpacing.standard)
                 // The button's touch target is 44 pt around its 32 pt capsule.
                 .padding(.bottom, AppSpacing.standard - 6)

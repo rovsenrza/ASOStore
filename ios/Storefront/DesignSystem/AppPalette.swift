@@ -48,15 +48,17 @@ enum AppPalette {
     /// Deprecated: use `positive`.
     static let success = positive
 
-    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        Color(UIColor { traits in
+    /// The provider runs whenever SwiftUI resolves the colour, on any thread: the closure and its
+    /// helpers must not be main-actor isolated (the target's default isolation would make them so).
+    private nonisolated static func dynamic(light: UInt32, dark: UInt32) -> Color {
+        Color(UIColor { @Sendable traits in
             UIColor(rgb: traits.userInterfaceStyle == .dark ? dark : light)
         })
     }
 }
 
 private extension UIColor {
-    convenience init(rgb: UInt32) {
+    nonisolated convenience init(rgb: UInt32) {
         self.init(
             red: CGFloat((rgb >> 16) & 0xFF) / 255,
             green: CGFloat((rgb >> 8) & 0xFF) / 255,

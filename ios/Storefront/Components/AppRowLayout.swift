@@ -72,8 +72,7 @@ struct AppRowLayout<Icon: View, Trailing: View>: View {
         return copy
     }
 
-    /// From XXXL up the 92 pt button leaves too little width for the text: it moves under it.
-    private var stacked: Bool { dynamicTypeSize >= .xxxLarge }
+    private var stacked: Bool { dynamicTypeSize.stacksRows }
 
     var body: some View {
         Group {
@@ -108,7 +107,7 @@ struct AppRowLayout<Icon: View, Trailing: View>: View {
     }
 
     private var content: some View {
-        HStack(spacing: AppSpacing.cozy) {
+        HStack(alignment: stacked ? .top : .center, spacing: AppSpacing.cozy) {
             icon
             textColumn
         }
@@ -153,6 +152,11 @@ struct AppRowLayout<Icon: View, Trailing: View>: View {
             .filter { !$0.isEmpty }
             .joined(separator: ", ")
     }
+}
+
+extension DynamicTypeSize {
+    /// From XXXL up the 92 pt button leaves too little width for the text: it moves under it.
+    var stacksRows: Bool { self >= .xxxLarge }
 }
 
 /// The hairline between rows, inset to the text column. No divider after the last row.

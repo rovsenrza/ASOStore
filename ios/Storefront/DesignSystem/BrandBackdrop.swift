@@ -19,9 +19,10 @@ extension View {
         background(AppPalette.fill, in: Capsule())
     }
 
-    /// Deprecated: capsule in `tint`.
+    /// Deprecated: capsule in `tint`. Green never fills a button (spec §2.1), so the status greens
+    /// become `accentFill`.
     func glassCapsule(tint: Color) -> some View {
-        background(tint, in: Capsule())
+        background(tint == AppPalette.positive ? AppPalette.accentFill : tint, in: Capsule())
     }
 
     /// Deprecated: opaque `fill` circle.

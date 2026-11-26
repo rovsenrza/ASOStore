@@ -16,6 +16,9 @@ struct CapsuleButtonStyle: ButtonStyle {
     var textColor: Color?
     /// Opacity of a disabled button. Callers that already mute the label pass 1.
     var disabledOpacity = 0.45
+    /// Replaces the tinted background. A tinted button on a `surface` card sits on `canvas`
+    /// instead: the translucent `fill` over `surface` gives the accent text only 4.0:1 in dark mode.
+    var background: Color?
 
     func makeBody(configuration: Configuration) -> some View {
         CapsuleButtonBody(style: self, configuration: configuration)
@@ -58,7 +61,8 @@ private struct CapsuleButtonBody: View {
     }
 
     private var background: Color {
-        style.kind == .filled ? AppPalette.accentFill : AppPalette.fill
+        if style.kind == .filled { return AppPalette.accentFill }
+        return style.background ?? AppPalette.fill
     }
 
     private var foreground: Color {
