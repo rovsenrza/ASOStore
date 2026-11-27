@@ -66,6 +66,12 @@ class SigningService
      */
     public const MIN_RUNNER_VERSION_FOR_CLONES = '2.5.0';
 
+    /** A clone job whose lease cannot be described waits this long before it is offered again… */
+    private const CLONE_RETRY_SECONDS = 60;
+
+    /** …and its build fails (CLONE_SIGNING_UNAVAILABLE) after this many such failures. */
+    private const CLONE_LEASE_ATTEMPTS = 3;
+
     /** The icon files a clone's lease carries (scripts/rebrand-ipa.py ICON_FILES), under clones/<public_id>/<icon sha256>/ on the artifacts disk. */
     public const CLONE_ICON_NAMES = [
         'RuStoreIcon60x60@2x.png', 'RuStoreIcon60x60@3x.png', 'RuStoreIcon76x76@2x~ipad.png', 'RuStoreIcon83.5x83.5@2x~ipad.png',
@@ -346,6 +352,17 @@ class SigningService
                     continue;
                 }
 
+                // A clone's lease reads more than an original's (its icons, the shim file): when that fails,
+                // only this job waits, and the poll goes on to the next one (see leaseClone).
+                if ($build->app_clone_id !== null) {
+                    $lease = $this->leaseClone($job, $build, $certificate, $runner);
+                    if ($lease === null) {
+                        continue;
+                    }
+
+                    return $lease;
+                }
+
                 $this->jobs->lease($job, $runner->key_id, self::LEASE_SECONDS);
                 $this->states->transition($build, SignedBuildStatus::Signing, actor: Actor::worker($runner->key_id));
 
@@ -354,6 +371,44 @@ class SigningService
 
             return null;
         });
+    }
+
+    /**
+     * Leases a clone job inside a savepoint. describe() can throw for a clone (an icon read from a disk
+     * that throws, the shim file gone since cloneUnsupportedReason), which would otherwise roll back the
+     * whole lease and leave the job first in line for every runner's poll. On an error the lease is undone,
+     * the job waits CLONE_RETRY_SECONDS, and after CLONE_LEASE_ATTEMPTS failures its build fails with
+     * CLONE_SIGNING_UNAVAILABLE. Null: nothing leased, try the next candidate.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function leaseClone(PipelineJob $job, SignedBuild $build, Certificate $certificate, Runner $runner): ?array
+    {
+        try {
+            return DB::transaction(function () use ($job, $build, $certificate, $runner) {
+                $this->jobs->lease($job, $runner->key_id, self::LEASE_SECONDS);
+                $this->states->transition($build, SignedBuildStatus::Signing, actor: Actor::worker($runner->key_id));
+
+                return $this->describe($job, $build, $certificate);
+            });
+        } catch (\Throwable $exception) {
+            report($exception);
+            // The savepoint is rolled back: read the job and build as they are again.
+            $job->refresh();
+            $build->refresh();
+            $payload = $job->payload ?? [];
+            $failures = (int) ($payload['clone_lease_failures'] ?? 0) + 1;
+            if ($failures >= self::CLONE_LEASE_ATTEMPTS) {
+                $this->states->transition($job, PipelineJobStatus::Cancelled, 'Clone lease failed: '.$exception->getMessage(), Actor::system('signing'));
+                $this->failBuild($build, 'CLONE_SIGNING_UNAVAILABLE', 'The clone could not be prepared for signing: '.$exception->getMessage());
+
+                return null;
+            }
+            $payload['clone_lease_failures'] = $failures;
+            $job->forceFill(['payload' => $payload, 'available_at' => now()->addSeconds(self::CLONE_RETRY_SECONDS)])->save();
+
+            return null;
+        }
     }
 
     public static function runnerSignsClones(Runner $runner): bool

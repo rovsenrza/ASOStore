@@ -606,6 +606,56 @@ it('fails an unsupported queued clone in lease and leases the next job in the sa
         ->and($signing->lease($this->runner->fresh()))->toBeNull();
 });
 
+it('holds back only the clone job whose lease cannot be read, and fails its build after three tries', function () {
+    config(['storefront.signing.shared_builds' => false]);
+    $sha = str_repeat('c', 64);
+    $this->clone->forceFill(['icon_path' => "clones/{$this->clone->public_id}/{$sha}", 'icon_sha256' => $sha])->save();
+    $signing = app(SigningService::class);
+    $cloneBuild = $signing->requestBuild($this->artifact, $this->device, clone: $this->clone->fresh());
+    expect($signing->prepare($cloneBuild))->toBe('QUEUED_FOR_RUNNER');
+    $original = $signing->requestBuild($this->artifact, $this->device);
+    expect($signing->prepare($original))->toBe('QUEUED_FOR_RUNNER');
+    $cloneJob = PipelineJob::query()->where('subject_type', $cloneBuild->getMorphClass())->where('subject_id', $cloneBuild->id)->where('type', SigningService::RUNNER_JOB_TYPE)->firstOrFail();
+
+    // Object storage that throws (an S3 disk with 'throw' => true) when the clone's icons are read.
+    $real = Storage::disk('artifacts');
+    $throwing = Mockery::mock($real)->makePartial();
+    $throwing->shouldReceive('exists')->andReturnUsing(fn (string $path) => str_starts_with($path, 'clones/') ? throw new RuntimeException('S3 unavailable') : $real->exists($path));
+    $throwing->shouldReceive('get')->andReturnUsing(fn (string $path) => str_starts_with($path, 'clones/') ? throw new RuntimeException('S3 unavailable') : $real->get($path));
+    Storage::set('artifacts', $throwing);
+
+    // The clone is first in line; the poll still leases the original.
+    $lease = $signing->lease($this->runner->fresh());
+    expect($lease['signed_build_id'])->toBe($original->public_id);
+    $cloneJob->refresh();
+    expect($cloneJob->status)->toBe(PipelineJobStatus::Queued)
+        ->and($cloneJob->payload['clone_lease_failures'])->toBe(1)
+        ->and($cloneJob->available_at->isFuture())->toBeTrue()
+        ->and($cloneJob->lease_owner)->toBeNull()
+        ->and($cloneBuild->fresh()->status)->toBe(SignedBuildStatus::SigningPending)
+        // Waiting: not offered again before its minute is up.
+        ->and($signing->lease($this->runner->fresh()))->toBeNull()
+        ->and($cloneJob->fresh()->payload['clone_lease_failures'])->toBe(1);
+
+    $this->travel(61)->seconds();
+    expect($signing->lease($this->runner->fresh()))->toBeNull()
+        ->and($cloneJob->fresh()->payload['clone_lease_failures'])->toBe(2);
+    $this->travel(61)->seconds();
+    expect($signing->lease($this->runner->fresh()))->toBeNull();
+
+    $cloneBuild->refresh();
+    expect($cloneBuild->status)->toBe(SignedBuildStatus::SigningFailed)
+        ->and($cloneBuild->status_reason)->toBe('CLONE_SIGNING_UNAVAILABLE')
+        ->and($cloneJob->fresh()->status)->toBe(PipelineJobStatus::Cancelled);
+
+    // Once the disk answers, a new clone build leases normally.
+    Storage::set('artifacts', $real);
+    $this->travel(61)->seconds();
+    $retry = $signing->requestBuild($this->artifact, $this->device, clone: $this->clone->fresh());
+    expect($retry->id)->not->toBe($cloneBuild->id)
+        ->and(($this->leaseOf)($retry)['signed_build_id'])->toBe($retry->public_id);
+});
+
 it('gives a clone the vendor bundle ID when the original is signed under it', function () {
     // The primary team signs com.ruappstore.vk under its own ID, so the original sees the vendor ID.
     $build = app(SigningService::class)->requestBuild($this->artifact, $this->device, clone: $this->clone);
