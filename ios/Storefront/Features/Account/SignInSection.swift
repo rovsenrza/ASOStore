@@ -13,12 +13,37 @@ struct SignInSection: View {
     @State private var handoff = PortalHandoff()
 
     var body: some View {
-        Section {
-            if session.state == .expired {
+        if session.state == .expired {
+            Section {
                 Label("Сеанс истёк. Войдите снова.", systemImage: "clock.badge.exclamationmark")
-                    .foregroundStyle(.orange)
+                    .font(.rowSubtitle)
+                    .foregroundStyle(AppPalette.warning)
             }
+        }
 
+        // The site hand-off is the main path (one tap, no password), so it leads.
+        if let portalURL {
+            Section {
+                VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+                    Button("Войти через сайт") {
+                        Task {
+                            guard let url = await handoff.claimLink(portalURL: portalURL) else { return }
+                            await router.handle(url, session: session)
+                        }
+                    }
+                    .buttonStyle(.capsule(.filled, size: .large))
+
+                    Text("Откроется Safari. Пароль вводить не нужно, если вы уже вошли на сайте.")
+                        .font(.meta)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, AppSpacing.compact)
+            } header: {
+                Text("Вход")
+            }
+        }
+
+        Section {
             TextField("Эл. почта", text: $email)
                 .textContentType(.username)
                 .keyboardType(.emailAddress)
@@ -30,8 +55,8 @@ struct SignInSection: View {
 
             if let error {
                 Text(message(for: error))
-                    .font(.footnote)
-                    .foregroundStyle(.red)
+                    .font(.meta)
+                    .foregroundStyle(AppPalette.negative)
             }
 
             Button {
@@ -39,23 +64,16 @@ struct SignInSection: View {
             } label: {
                 if isSubmitting {
                     ProgressView()
+                        .tint(portalURL == nil ? AppPalette.onAccent : AppPalette.accent)
                 } else {
                     Text("Войти")
-                        .bold()
                 }
             }
+            .buttonStyle(.capsule(portalURL == nil ? .filled : .tinted, size: .large))
+            .padding(.vertical, AppSpacing.compact)
             .disabled(email.isEmpty || password.isEmpty || isSubmitting)
-
-            if let portalURL {
-                Button("Войти через сайт") {
-                    Task {
-                        guard let url = await handoff.claimLink(portalURL: portalURL) else { return }
-                        await router.handle(url, session: session)
-                    }
-                }
-            }
         } header: {
-            Text("Вход")
+            Text(portalURL == nil ? "Вход" : "или по почте и паролю")
         } footer: {
             if let portalURL {
                 Text("Нет аккаунта? [Создайте его на сайте](\(portalURL.appending(path: "register.html").absoluteString)).")

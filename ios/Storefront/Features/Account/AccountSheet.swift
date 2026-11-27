@@ -1,12 +1,15 @@
 import SwiftUI
 
-/// Account, opened from the person button in the header of every tab.
+/// Account, opened from the person button on every tab (redesign spec §4.8). A system grouped
+/// `List`: structure and copy only, no chrome of ours.
 struct AccountSheet: View {
     @EnvironmentObject private var session: SessionStore
     @Environment(\.apiClient) private var apiClient
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @AppStorage(SubscriptionExpiryNotice.dismissedAtKey) private var noticeDismissedAt = 0.0
     @State private var portalURL: URL?
+    @ScaledMetric(relativeTo: .title2) private var avatarSize = 56.0
 
     var body: some View {
         NavigationStack {
@@ -18,8 +21,14 @@ struct AccountSheet: View {
                     SignInSection()
                 case .unverified:
                     Section {
-                        Label("Нет связи с сервером. Данные аккаунта обновятся, когда связь появится.", systemImage: "wifi.slash")
-                        Button("Повторить") { Task { await session.restore() } }
+                        VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+                            Label("Нет связи с сервером. Данные аккаунта обновятся, когда связь появится.", systemImage: "wifi.slash")
+                                .font(.rowSubtitle)
+                                .foregroundStyle(.secondary)
+                            Button("Повторить") { Task { await session.restore() } }
+                                .buttonStyle(.capsule(.tinted))
+                        }
+                        .padding(.vertical, AppSpacing.compact)
                     }
                 case .signedIn(let user):
                     if showsExpiryBanner(user) {
@@ -38,53 +47,64 @@ struct AccountSheet: View {
                         .accessibilityIdentifier("account-details")
                     }
                     Section {
-                        NavigationLink("Подписки") { SubscriptionView(subscription: user.subscription, portalURL: portalURL) }
+                        NavigationLink {
+                            SubscriptionView(subscription: user.subscription, portalURL: portalURL)
+                        } label: {
+                            subscriptionRow(user.subscription)
+                        }
                     }
-                }
-
-                Section {
-                    NavigationLink("Настройки приложения магазина") { StoreSettingsView() }
-                    NavigationLink("Данные и хранилище") { DataStorageView(portalURL: portalURL) }
                 }
 
                 NotificationPermissionRow()
 
+                Section {
+                    NavigationLink("Данные и хранилище") { DataStorageView(portalURL: portalURL) }
+                    Button {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    } label: {
+                        ExternalRowLabel(title: "Настройки iOS")
+                    }
+                }
+
                 if let portalURL {
                     Section("Помощь") {
-                        Link(destination: portalURL.appending(path: "support.html")) {
-                            Label("Поддержка", systemImage: "questionmark.circle")
-                        }
-                        Link(destination: portalURL.appending(path: "install.html")) {
-                            Label("Восстановление Ru App Store", systemImage: "arrow.clockwise")
-                        }
-                        Link(destination: portalURL.appending(path: "privacy.html")) {
-                            Label("Конфиденциальность", systemImage: "hand.raised")
-                        }
+                        AccountLinkRow(title: "Поддержка", url: portalURL.appending(path: "support.html"))
+                        AccountLinkRow(title: "Восстановление Ru App Store", url: portalURL.appending(path: "install.html"))
+                        AccountLinkRow(title: "Конфиденциальность", url: portalURL.appending(path: "privacy.html"))
                     }
                 }
 
                 Section {
-                    VStack(spacing: 6) {
-                        BrandMark(size: 36)
-                        Text("Ru App Store \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
-                            .font(.footnote)
+                    HStack(spacing: AppSpacing.compact) {
+                        BrandMark(size: IconSize.inline)
+                            .accessibilityHidden(true)
+                        Text("Ru App Store \(Self.versionText)")
+                            .font(.meta)
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
+                    .accessibilityElement(children: .combine)
                     .listRowBackground(Color.clear)
                 }
             }
             .navigationTitle("Аккаунт")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Закрыть")
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { dismiss() }
                 }
             }
             .refreshable { await session.refreshUser() }
             .task { portalURL = try? apiClient.environment.portalURL }
         }
+    }
+
+    /// «1.8 (42)».
+    private static var versionText: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? ""
+        let build = info?["CFBundleVersion"] as? String
+        return build.map { "\(version) (\($0))" } ?? version
     }
 
     /// Same rule as the banner itself, so the list has no empty section when it is hidden.
@@ -94,22 +114,65 @@ struct AccountSheet: View {
     }
 
     private func accountRow(_ user: MeDTO) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: AppSpacing.cozy) {
             Text(user.name.prefix(1).uppercased())
                 .font(.title2.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 56, height: 56)
-                .background(AppPalette.accent.gradient, in: Circle())
+                .foregroundStyle(AppPalette.onAccent)
+                .frame(width: avatarSize, height: avatarSize)
+                .background(AppPalette.accentFill, in: Circle())
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: AppSpacing.tight) {
                 Text(user.name)
-                    .font(.headline)
-                Text("Информация об аккаунте и настройки")
-                    .font(.subheadline)
+                    .font(.rowTitle)
+                Text(user.email)
+                    .font(.rowSubtitle)
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, AppSpacing.tight)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func subscriptionRow(_ subscription: SubscriptionDTO?) -> some View {
+        let summary = MembershipText.summary(subscription)
+        return LabeledContent {
+            Text(summary.text)
+                .foregroundStyle(summary.isProblem ? AppPalette.negative : Color.secondary)
+        } label: {
+            Text("Подписка")
+        }
+    }
+}
+
+/// A row that leaves the app: title in `.primary`, `arrow.up.right` in `.secondary`.
+struct ExternalRowLabel: View {
+    let title: String
+    var isDestructive = false
+
+    var body: some View {
+        HStack(spacing: AppSpacing.cozy) {
+            Text(title)
+                .foregroundStyle(isDestructive ? AppPalette.negative : Color.primary)
+            Spacer(minLength: AppSpacing.cozy)
+            Image(systemName: "arrow.up.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.secondary)
+                .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// An external link row (opens in Safari).
+struct AccountLinkRow: View {
+    let title: String
+    let url: URL
+    var isDestructive = false
+
+    var body: some View {
+        Link(destination: url) {
+            ExternalRowLabel(title: title, isDestructive: isDestructive)
+        }
     }
 }
 
@@ -121,6 +184,8 @@ struct AccountDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var status: LoadState<StorefrontStatusDTO> = .loading
     @State private var copied = false
+    /// Bumped on every copy, so the 2 s reset restarts when the button is pressed again.
+    @State private var copyStamp = 0
     @State private var confirmsSignOut = false
 
     var body: some View {
@@ -144,11 +209,10 @@ struct AccountDetailView: View {
                     if let device = value.device {
                         LabeledContent("Это устройство", value: "Оканчивается на \(device.udidHint.suffix(4))")
                         LabeledContent("Регистрация", value: MembershipText.registration(device.registration?.status))
-                        Button {
+                        Button(copied ? "Код скопирован" : "Копировать код для поддержки") {
                             UIPasteboard.general.string = device.id
                             copied = true
-                        } label: {
-                            Label(copied ? "Код скопирован" : "Копировать код для поддержки", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            copyStamp += 1
                         }
                     } else {
                         Text("Устройство ещё не зарегистрировано. Откройте сайт в Safari на этом iPhone.")
@@ -163,6 +227,7 @@ struct AccountDetailView: View {
                 Button("Выйти", role: .destructive) {
                     confirmsSignOut = true
                 }
+                .foregroundStyle(AppPalette.negative)
                 .accessibilityIdentifier("sign-out")
                 .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmsSignOut, titleVisibility: .visible) {
                     Button("Выйти", role: .destructive) {
@@ -180,11 +245,19 @@ struct AccountDetailView: View {
         .navigationTitle("Аккаунт")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        // «Код скопирован» goes back to the plain label after 2 seconds.
+        .task(id: copyStamp) {
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            copied = false
+        }
     }
 
     private func load() async {
         do {
             status = .loaded(try await apiClient.get("/storefront/status", as: StorefrontStatusDTO.self).data)
+        } catch is CancellationError {
+            // Leaving the screen cancels the request; that is not a failure.
         } catch {
             status = LoadState(error: error)
         }
@@ -206,38 +279,11 @@ struct SubscriptionView: View {
             }
             if let portalURL {
                 Section {
-                    Link(destination: portalURL.appending(path: "buy.html")) {
-                        Label(subscription == nil ? "Купить доступ" : "Продлить", systemImage: "creditcard")
-                    }
+                    AccountLinkRow(title: subscription == nil ? "Купить доступ" : "Продлить", url: portalURL.appending(path: "buy.html"))
                 }
             }
         }
-        .navigationTitle("Подписки")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-struct StoreSettingsView: View {
-    @Environment(\.openURL) private var openURL
-    @AppStorage("autoOpenInstallLinks") private var autoOpen = true
-
-    var body: some View {
-        List {
-            Section {
-                Toggle("Сразу открывать установку, когда приложение готово", isOn: $autoOpen)
-            } footer: {
-                Text("Если выключено, готовое приложение ждёт в «Менеджере», пока вы не нажмёте «Установить».")
-            }
-            Section {
-                Button("Открыть настройки iOS") {
-                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                }
-            }
-            #if DEBUG
-            DiagnosticsSection()
-            #endif
-        }
-        .navigationTitle("Настройки")
+        .navigationTitle("Подписка")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -259,12 +305,15 @@ struct DataStorageView: View {
             }
             if let portalURL {
                 Section {
-                    Link("Скачать мои данные", destination: portalURL.appending(path: "account.html"))
-                    Link("Удалить аккаунт", destination: portalURL.appending(path: "account.html"))
+                    AccountLinkRow(title: "Скачать мои данные", url: portalURL.appending(path: "account.html"))
+                    AccountLinkRow(title: "Удалить аккаунт", url: portalURL.appending(path: "account.html"), isDestructive: true)
                 } footer: {
                     Text("Экспорт и удаление данных выполняются в аккаунте на сайте.")
                 }
             }
+            #if DEBUG
+            DiagnosticsSection()
+            #endif
         }
         .navigationTitle("Данные и хранилище")
         .navigationBarTitleDisplayMode(.inline)
@@ -282,6 +331,30 @@ enum MembershipText {
         case "CANCELLED": return "Отменена"
         default: return hasEnded ? "Истекла" : "Неактивна"
         }
+    }
+
+    /// The value of the «Подписка» row in the account sheet: «Активна до 12 дек.», «Истекла»,
+    /// «Отменена», «Не активирована». `isProblem` paints it in the negative colour.
+    static func summary(_ subscription: SubscriptionDTO?, now: Date = .now, calendar: Calendar = .current) -> (text: String, isProblem: Bool) {
+        let status = status(subscription, now: now)
+        switch status {
+        case "Активна":
+            guard let end = subscription?.endsAt else { return (status, false) }
+            return ("\(status) до \(shortDate(end, now: now, calendar: calendar))", false)
+        case "Истекла":
+            return (status, true)
+        default:
+            return (status, false)
+        }
+    }
+
+    /// «12 дек.», with the year when it is not the current one.
+    private static func shortDate(_ date: Date, now: Date, calendar: Calendar) -> String {
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        var style = Date.FormatStyle().day().month(.abbreviated).locale(Locale(identifier: "ru_RU"))
+        if !sameYear { style = style.year() }
+        style.timeZone = calendar.timeZone
+        return date.formatted(style)
     }
 
     static func until(_ subscription: SubscriptionDTO?) -> String {

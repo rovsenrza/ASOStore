@@ -10,49 +10,44 @@ struct UpdateAvailableSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var portalURL: URL?
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "arrow.down.app.fill")
-                .font(.largeTitle)
-                .imageScale(.large)
-                .foregroundStyle(AppPalette.accent)
-                .padding(.top, 12)
+        ScrollView {
+            VStack(spacing: AppSpacing.section) {
+                BrandMark(size: 64)
+                    .padding(.top, AppSpacing.standard)
 
-            VStack(spacing: 6) {
-                Text("Доступно обновление")
-                    .font(.title2.weight(.bold))
-                Text("Новая версия Ru App Store\(update.version.map { " \($0)" } ?? "") готова на сайте.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-
-            VStack(spacing: 10) {
-                Button {
-                    if let portalURL {
-                        openURL(portalURL.appending(path: "install.html"))
-                    }
-                    dismiss()
-                } label: {
-                    Text("Обновить")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .background(AppPalette.accent, in: .rect(cornerRadius: 16, style: .continuous))
+                VStack(spacing: AppSpacing.compact) {
+                    Text("Доступно обновление")
+                        .font(.sectionTitle)
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Новая версия Ru App Store\(update.version.map { " \($0)" } ?? "") готова на сайте.")
+                        .font(.rowSubtitle)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
-                .buttonStyle(PressableStyle())
-                .disabled(portalURL == nil)
-                .accessibilityIdentifier("update-sheet-update")
 
-                Button("Спасибо") { dismiss() }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .frame(minHeight: 44)
+                VStack(spacing: AppSpacing.cozy) {
+                    Button("Обновить") {
+                        if let portalURL {
+                            openURL(portalURL.appending(path: "install.html"))
+                        }
+                        dismiss()
+                    }
+                    .buttonStyle(.capsule(.filled, size: .large))
+                    .disabled(portalURL == nil)
+                    .accessibilityIdentifier("update-sheet-update")
+
+                    Button("Не сейчас") { dismiss() }
+                        .buttonStyle(.capsule(.tinted, size: .large))
+                }
             }
+            .padding(.horizontal, AppSpacing.standard)
+            .padding(.bottom, AppSpacing.standard)
         }
-        .padding(.horizontal, 24)
-        .padding(.bottom, 12)
-        .presentationDetents([.medium])
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium])
         .task { portalURL = try? apiClient.environment.portalURL }
     }
 }
