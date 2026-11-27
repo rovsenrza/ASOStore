@@ -192,13 +192,14 @@ nonisolated struct RegistrationSummaryDTO: Codable, Hashable, Sendable {
     let updatedAt: Date?
 }
 
-/// A device as customers see it: never the UDID, only its last four characters.
+/// A device as customers see it: never the UDID, only its last four characters. Some endpoints
+/// (`/storefront/status`) leave the hint out.
 nonisolated struct DeviceSummaryDTO: Codable, Hashable, Sendable, Identifiable {
     let id: String
     let product: String?
     let family: String
     let osVersion: String?
-    let udidHint: String
+    let udidHint: String?
     let enrolledAt: Date?
     let storefrontClaimed: Bool
     let registration: RegistrationSummaryDTO?

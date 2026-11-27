@@ -207,7 +207,9 @@ struct AccountDetailView: View {
                     ProgressView()
                 case .loaded(let value):
                     if let device = value.device {
-                        LabeledContent("Это устройство", value: "Оканчивается на \(device.udidHint.suffix(4))")
+                        if let hint = device.udidHint {
+                            LabeledContent("Это устройство", value: "Оканчивается на \(hint.suffix(4))")
+                        }
                         LabeledContent("Регистрация", value: MembershipText.registration(device.registration?.status))
                         Button(copied ? "Код скопирован" : "Копировать код для поддержки") {
                             UIPasteboard.general.string = device.id
