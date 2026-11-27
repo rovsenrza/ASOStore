@@ -135,12 +135,12 @@ struct AppDetailView: View {
             }
             .padding(.horizontal, inset)
 
-            if let clonesService {
-                ClonesSection(app: app, service: clonesService, inset: inset)
-            }
-
             if !app.isPlaceholder {
                 AppDetailFacts(app: app, inset: inset)
+            }
+
+            if let clonesService {
+                ClonesSection(app: app, service: clonesService, inset: inset)
             }
 
             if hasDetail {
@@ -154,11 +154,11 @@ struct AppDetailView: View {
                         .id("info")
                 }
                 .padding(.horizontal, inset)
-                AppShelf(title: "Похожие приложения", apps: app.related, source: "detail-related", inset: inset)
-                    .id("related")
                 if app.hasKnownDeveloper {
-                    AppShelf(title: "Ещё от издателя", apps: app.moreFromPublisher, source: "detail-publisher", inset: inset)
+                    AppShelf(title: "Другие приложения разработчика", apps: app.moreFromPublisher, source: "detail-publisher", inset: inset)
                 }
+                AppShelf(title: "Вам также может понравиться", apps: app.related, source: "detail-related", inset: inset)
+                    .id("related")
             } else if loadError == nil {
                 AppDetailSkeleton()
                     .padding(.horizontal, inset)

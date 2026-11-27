@@ -41,7 +41,6 @@ struct StorefrontApp: App {
     }
 
     init() {
-        Self.styleNavigationTitles()
         #if DEBUG
         // UI tests start from an empty offline cache.
         if ProcessInfo.processInfo.arguments.contains("-resetCache") {

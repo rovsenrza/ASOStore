@@ -10,23 +10,23 @@ enum AppPalette {
     // MARK: Surfaces
 
     /// Every screen background: white, true black in dark mode.
-    static let canvas = dynamic(light: 0xF6F4EF, dark: 0x12110F)
+    static let canvas = Color(.systemBackground)
     /// Cards, banners, info blocks.
-    static let surface = dynamic(light: 0xFFFFFF, dark: 0x1D1C19)
+    static let surface = Color(.secondarySystemBackground)
     /// Tinted buttons, chips, the search field, skeletons, the icon placeholder.
-    static let fill = dynamic(light: 0xECE9E2, dark: 0x2B2925)
+    static let fill = Color(.tertiarySystemFill)
     /// Hairlines and the icon border.
-    static let separator = dynamic(light: 0xDDD8CE, dark: 0x34322D)
+    static let separator = Color(.separator)
     /// Warm near-black for titles and numbers, never #000.
-    static let ink = dynamic(light: 0x1B1A17, dark: 0xF2EFE8)
+    static let ink = Color(.label)
 
     // MARK: Accent
 
     /// Text and glyphs of actions, selection, links, progress (the `AccentColor` asset).
-    static let accent = dynamic(light: 0x0A5CF0, dark: 0x5AA8FF)
+    static let accent = Color(.systemBlue)
     /// Background of filled buttons and selected chips. Separate from `accent` because white
     /// text on the dark-mode accent (#4F8DFF) is only 3.3:1; #2A66E8 gives 5.0:1.
-    static let accentFill = dynamic(light: 0x0A5CF0, dark: 0x1E6BF5)
+    static let accentFill = Color(.systemBlue)
     /// The logo's two blues: deep at the top, sky at the bottom.
     static let brandDeep = Color(red: 0x00 / 255, green: 0x5A / 255, blue: 0xF0 / 255)
     static let brandSky = Color(red: 0x36 / 255, green: 0xB4 / 255, blue: 0xF6 / 255)

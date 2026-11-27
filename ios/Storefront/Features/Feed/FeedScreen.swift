@@ -47,7 +47,9 @@ struct FeedScreen: View {
                             if model.isStale {
                                 StaleDataBanner().padding(.horizontal, AppSpacing.standard)
                             }
-                            BentoFeed(feed: feed)
+                            ForEach(feed.sections) { section in
+                                FeedSectionView(section: section)
+                            }
                             CatalogLinkRow(total: Self.total(of: feed))
                                 .padding(.horizontal, AppSpacing.standard)
                         }

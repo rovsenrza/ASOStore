@@ -257,20 +257,18 @@ struct CatalogAppList: View {
             SkeletonRows()
                 .transition(.opacity)
         case .loaded(let apps):
-            VStack(spacing: AppSpacing.cozy) {
-                // A grid of big-icon cards, not a store list: two columns, more at large widths,
-                // one at accessibility text sizes.
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 300 : 150), spacing: AppSpacing.cozy)], spacing: AppSpacing.cozy) {
-                    ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
-                        IconCard(app: app, source: source, meta: meta, width: nil)
-                            .onAppear {
-                                Task { await model.loadMore(after: app, catalog) }
-                            }
+            LazyVStack(spacing: 0) {
+                ForEach(apps) { app in
+                    StoreAppRow(app: app, source: source, meta: meta)
+                        .onAppear {
+                            Task { await model.loadMore(after: app, catalog) }
+                        }
+                    if app.id != apps.last?.id {
+                        RowSeparator()
                     }
                 }
                 footer
             }
-            .padding(.vertical, AppSpacing.compact)
         default:
             StateContainerView(state: model.state, retry: retry) { _ in EmptyView() }
                 .frame(minHeight: 320)

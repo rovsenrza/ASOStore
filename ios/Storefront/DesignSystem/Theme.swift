@@ -8,7 +8,7 @@ enum AppRadius {
     /// Search field, banners, text fields.
     static let control = 12.0
     /// Cards, info blocks, screenshots, the featured card.
-    static let card = 22.0
+    static let card = 20.0
 
     /// App icons, always through `AppIconView`.
     static func icon(_ size: Double) -> Double {
@@ -45,11 +45,11 @@ enum AppShadow {
 /// Type works everywhere. The screen title is `.navigationTitle` with a large display mode.
 extension Font {
     /// Section headers on every screen.
-    static var sectionTitle: Font { .system(.title2, design: .rounded).weight(.heavy) }
+    static var sectionTitle: Font { .title2.bold() }
     /// Featured card name; the app page name uses `.title2.bold()`.
-    static var cardTitle: Font { .system(.title, design: .rounded).weight(.heavy) }
+    static var cardTitle: Font { .title3.weight(.semibold) }
     /// App name in rows and cards.
-    static var rowTitle: Font { .system(.headline, design: .rounded).weight(.bold) }
+    static var rowTitle: Font { .body }
     /// Descriptions, release notes (line spacing 3).
     static var bodyText: Font { .body }
     /// Subtitles, info rows, status lines.
@@ -59,9 +59,9 @@ extension Font {
     /// Facts strip labels, featured card eyebrow; apply `overlineStyle()` for the uppercasing.
     static var overline: Font { .caption2.weight(.semibold) }
     /// Compact capsule buttons, chips.
-    static var buttonCompact: Font { .system(.subheadline, design: .rounded).weight(.heavy) }
+    static var buttonCompact: Font { .subheadline.weight(.bold) }
     /// Full-width buttons.
-    static var buttonLarge: Font { .system(.headline, design: .rounded).weight(.heavy) }
+    static var buttonLarge: Font { .headline }
 }
 
 extension View {
