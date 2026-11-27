@@ -24,6 +24,8 @@ struct AppDetailView: View {
     @State private var viewer: ScreenshotSelection?
     /// The clones section has been shown on this page.
     @State private var clonesShown = false
+    /// Bumped by the header's «Клон» button.
+    @State private var cloneRequest = 0
     @Namespace private var screenshotZoom
 
     init(app: StoreApp) {
@@ -45,6 +47,10 @@ struct AppDetailView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: AppSpacing.generous) {
+                    if let banner = app.featureImageURL {
+                        DetailHeroBanner(url: banner)
+                            .padding(.bottom, -AppSpacing.section)
+                    }
                     sections(inset: inset, barBottom: bar)
                 }
                 .padding(.bottom, AppSpacing.generous)
@@ -59,6 +65,8 @@ struct AppDetailView: View {
             #endif
         }
         .scrollIndicators(.hidden)
+        // The artwork runs up under the status bar, as on the App Store.
+        .ignoresSafeArea(edges: app.featureImageURL == nil ? [] : .top)
         .background(AppPalette.canvas)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
@@ -130,7 +138,7 @@ struct AppDetailView: View {
             }
 
             if let clonesService {
-                ClonesSection(app: app, service: clonesService, inset: inset)
+                ClonesSection(app: app, service: clonesService, inset: inset, createRequest: cloneRequest)
             }
 
             if hasDetail {
@@ -167,7 +175,7 @@ struct AppDetailView: View {
             if app.isPlaceholder {
                 AppDetailHeaderSkeleton(isLoading: loadError == nil)
             } else {
-                AppDetailHeader(app: app)
+                AppDetailHeader(app: app, onClone: clonesService == nil ? nil : { cloneRequest += 1 })
             }
         }
         .onGeometryChange(for: Bool.self) { proxy in

@@ -7,6 +7,8 @@ struct ClonesSection: View {
     let app: StoreApp
     /// Side margin of the page (see `AppDetailLayout.sideInset`).
     let inset: CGFloat
+    /// Bumped by the header's «Клон» button: opens the create sheet.
+    var createRequest = 0
 
     @StateObject private var store: CloneStore
     @EnvironmentObject private var router: AppRouter
@@ -17,9 +19,10 @@ struct ClonesSection: View {
     @State private var prompt: EligibilityPrompt?
     @State private var showsPrompt = false
 
-    init(app: StoreApp, service: any CloneService, inset: CGFloat) {
+    init(app: StoreApp, service: any CloneService, inset: CGFloat, createRequest: Int = 0) {
         self.app = app
         self.inset = inset
+        self.createRequest = createRequest
         _store = StateObject(wrappedValue: CloneStore(appID: app.id, appName: app.name, service: service))
     }
 
@@ -38,6 +41,7 @@ struct ClonesSection: View {
             #endif
         }
         .onDisappear { store.stop() }
+        .onChangeCompat(of: createRequest) { _ in sheet = .create }
         .onChangeCompat(of: scenePhase) { phase in
             if phase == .active { Task { await store.resume() } }
         }
