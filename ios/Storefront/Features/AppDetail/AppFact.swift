@@ -4,7 +4,7 @@ import Foundation
 /// (or a symbol) and an optional line under it.
 struct AppFact: Identifiable, Equatable {
     enum Kind: String {
-        case downloads, age, category, size, version, compatibility, updated
+        case downloads, age, category, developer, size, version, compatibility, updated
     }
 
     let kind: Kind
@@ -40,6 +40,9 @@ extension AppFact {
         if !app.category.isEmpty {
             facts.append(AppFact(kind: .category, label: "Категория", symbol: app.systemImage, caption: app.category, spoken: app.category))
         }
+        if app.hasKnownDeveloper {
+            facts.append(AppFact(kind: .developer, label: "Разработчик", symbol: "person.crop.square", caption: app.developer, spoken: app.developer))
+        }
         if app.size != "—", !app.size.isEmpty {
             // «88,1 МБ»: the number large, the unit under it.
             let parts = app.size.split(whereSeparator: \.isWhitespace)
@@ -51,17 +54,6 @@ extension AppFact {
                 caption: splits ? String(parts[1]) : nil,
                 spoken: app.size
             ))
-        }
-        if !app.version.isEmpty {
-            facts.append(AppFact(kind: .version, label: "Версия", value: app.version, spoken: app.version))
-        }
-        if let minIOS = app.minIOSVersion, !minIOS.isEmpty {
-            let version = AppDetailFormat.shortOSVersion(minIOS)
-            facts.append(AppFact(kind: .compatibility, label: "Совместимость", value: "iOS \(version)+", spoken: "iOS \(version) и новее"))
-        }
-        if let updatedAt = app.updatedAt {
-            let age = AppDetailFormat.age(of: updatedAt, now: now)
-            facts.append(AppFact(kind: .updated, label: "Обновлено", value: age.value, caption: age.caption, spoken: age.text))
         }
         return facts
     }

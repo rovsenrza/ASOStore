@@ -82,16 +82,6 @@ struct AppDetailView: View {
             ToolbarItem(placement: .principal) {
                 barTitle
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                if let shareURL = app.shareURL {
-                    ShareLink(item: shareURL, preview: SharePreview(app.name)) {
-                        Image(systemName: "square.and.arrow.up")
-                    }
-                    .accessibilityLabel("Поделиться")
-                    .accessibilityHint("Отправить ссылку на приложение")
-                    .accessibilityIdentifier("detail-share")
-                }
-            }
         }
         .fullScreenCover(item: $viewer) { selection in
             ScreenshotViewer(urls: app.screenshots, selection: selection.index)
@@ -147,7 +137,7 @@ struct AppDetailView: View {
                 AppDetailScreenshots(app: app, inset: inset, zoomNamespace: screenshotZoom, viewer: $viewer)
                     .id("shots")
                 Group {
-                    AppDetailAbout(description: app.description)
+                    AppDetailAbout(app: app)
                         .id("about")
                     AppDetailWhatsNew(app: app)
                     AppDetailInfo(app: app)

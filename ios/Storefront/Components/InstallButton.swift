@@ -20,6 +20,7 @@ struct InstallButton: View {
     let action: () -> Void
 
     @Environment(\.installButtonOnSurface) private var onSurface
+    @Environment(\.installButtonFilled) private var forceFilled
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .subheadline) private var compactHeight = 32.0
     @ScaledMetric(relativeTo: .subheadline) private var compactMinWidth = 92.0
@@ -68,9 +69,9 @@ struct InstallButton: View {
             label(look)
         }
         .buttonStyle(CapsuleButtonStyle(
-            kind: look.look == .filled ? .filled : .tinted,
+            kind: look.look == .filled || (forceFilled && look.isEnabled) ? .filled : .tinted,
             size: size == .large ? .large : .compact,
-            textColor: onSurface && look.look != .filled ? AppPalette.brandDeep : look.foreground.color,
+            textColor: forceFilled && look.isEnabled ? .white : (onSurface && look.look != .filled ? AppPalette.brandDeep : look.foreground.color),
             disabledOpacity: look.foreground == .tertiary ? 1 : 0.45,
             background: onSurface ? Color.white : nil
         ))
@@ -151,6 +152,8 @@ extension EnvironmentValues {
     /// The button sits on a `surface` card: tinted buttons use `canvas` behind the label, because
     /// the translucent `fill` over `surface` gives the accent text only 4.0:1 in dark mode.
     @Entry var installButtonOnSurface = false
+    /// The app page header: the App Store draws its install capsule filled.
+    @Entry var installButtonFilled = false
 }
 
 // MARK: - Presentation

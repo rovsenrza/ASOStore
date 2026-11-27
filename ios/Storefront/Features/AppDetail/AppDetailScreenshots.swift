@@ -19,9 +19,6 @@ struct AppDetailScreenshots: View {
     var body: some View {
         if !app.screenshots.isEmpty || !app.screenshotTitles.isEmpty {
             VStack(alignment: .leading, spacing: AppSpacing.cozy) {
-                SectionHeader("Предпросмотр")
-                    .padding(.horizontal, inset)
-
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: AppSpacing.cozy) {
                         if app.screenshots.isEmpty {
@@ -40,6 +37,11 @@ struct AppDetailScreenshots: View {
                 .viewAlignedScrolling()
                 .scrollIndicators(.hidden)
                 .horizontalContentMargins(inset)
+
+                Label("iPhone", systemImage: "iphone")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, inset)
             }
         }
     }

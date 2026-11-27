@@ -15,10 +15,14 @@ struct AppDetailWhatsNew: View {
         if !app.whatsNew.isEmpty || app.updatedAt != nil || !earlier.isEmpty {
             VStack(alignment: .leading, spacing: AppSpacing.cozy) {
                 SectionHeader("Что нового")
-                if let summary {
-                    Text(summary)
-                        .font(.rowSubtitle)
-                        .foregroundStyle(.secondary)
+                if !app.version.isEmpty || app.updatedAt != nil {
+                    HStack {
+                        if !app.version.isEmpty { Text("Версия \(app.version)") }
+                        Spacer(minLength: 0)
+                        if let date = app.updatedAt { Text(RelativeDate.short(date)) }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                 }
                 if !app.whatsNew.isEmpty {
                     ExpandableText(text: app.whatsNew)

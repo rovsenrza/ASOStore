@@ -23,8 +23,7 @@ struct AppDetailInfo: View {
                         }
                     }
                 }
-                .padding(.horizontal, AppSpacing.standard)
-                .background(AppPalette.surface, in: AppRadius.shape(AppRadius.card))
+
             }
         }
     }
