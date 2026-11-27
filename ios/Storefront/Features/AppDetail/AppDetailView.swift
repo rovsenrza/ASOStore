@@ -69,6 +69,7 @@ struct AppDetailView: View {
         .scrollIndicators(.hidden)
         // The artwork runs up under the status bar, as on the App Store.
         .ignoresSafeArea(edges: app.featureImageURL == nil ? [] : .top)
+        .topScrollEdgeEffectHidden(app.featureImageURL != nil && !headerHidden)
         .background(AppPalette.canvas)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width

@@ -31,3 +31,17 @@ extension Animation {
         reduceMotion ? .easeInOut(duration: 0.2) : Motion.reveal
     }
 }
+
+
+extension View {
+    /// iOS 26 blurs and tints the top edge of a scroll view under the bar. The app page's artwork
+    /// runs up under the status bar, as on the App Store, so there the effect is off.
+    @ViewBuilder
+    func topScrollEdgeEffectHidden(_ hidden: Bool) -> some View {
+        if #available(iOS 26, *) {
+            scrollEdgeEffectHidden(hidden, for: .top)
+        } else {
+            self
+        }
+    }
+}
