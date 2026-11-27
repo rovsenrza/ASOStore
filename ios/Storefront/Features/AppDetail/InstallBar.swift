@@ -1,33 +1,24 @@
 import SwiftUI
 
-/// Pinned to the bottom once the header scrolls away: the app and its install action on glass.
+/// Pinned to the bottom once the header's install button scrolls away: the app and its install
+/// action in a capsule of glass. The one surface the app draws glass on (`floatingBarBackground`).
 struct InstallBar: View {
     let app: StoreApp
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            AppIconView(app: app, size: 40)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(app.name)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                // The bar stays compact: at the largest text sizes the name alone is enough.
-                if !app.developer.isEmpty, !typeSize.isAccessibilitySize {
-                    Text(app.developer)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
+        HStack(spacing: AppSpacing.cozy) {
+            AppIconView(app: app, size: IconSize.small)
+            Text(app.name)
+                .font(.rowSubtitle.weight(.semibold))
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
             AppActionButton(app: app)
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
-        .glassCard(cornerRadius: 26)
+        .padding(.leading, AppSpacing.compact)
+        .padding(.trailing, AppSpacing.compact)
+        .padding(.vertical, AppSpacing.compact)
+        .floatingBarBackground()
         .frame(maxWidth: AppDetailLayout.readingWidth)
         .frame(maxWidth: .infinity)
     }

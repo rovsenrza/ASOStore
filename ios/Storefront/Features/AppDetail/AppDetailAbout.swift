@@ -6,12 +6,11 @@ struct AppDetailAbout: View {
     let description: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Об этом приложении")
-                .detailSectionTitle()
+        VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+            SectionHeader("Об этом приложении")
             if description.isEmpty {
                 Label("Описание скоро появится", systemImage: "text.alignleft")
-                    .font(.subheadline)
+                    .font(.rowSubtitle)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("detail-description-placeholder")
             } else {

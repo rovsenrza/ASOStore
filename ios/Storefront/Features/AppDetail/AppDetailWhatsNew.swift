@@ -13,12 +13,11 @@ struct AppDetailWhatsNew: View {
         let earlier = app.earlierVersions
         // Nothing to say without notes, a date or a history: a bare version number is in the facts already.
         if !app.whatsNew.isEmpty || app.updatedAt != nil || !earlier.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Что нового")
-                    .detailSectionTitle()
+            VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+                SectionHeader("Что нового")
                 if let summary {
                     Text(summary)
-                        .font(.subheadline)
+                        .font(.rowSubtitle)
                         .foregroundStyle(.secondary)
                 }
                 if !app.whatsNew.isEmpty {
@@ -26,7 +25,7 @@ struct AppDetailWhatsNew: View {
                 }
                 if !earlier.isEmpty {
                     VersionHistory(versions: earlier)
-                        .padding(.top, 4)
+                        .padding(.top, AppSpacing.tight)
                 }
             }
         }

@@ -9,9 +9,8 @@ struct AppDetailInfo: View {
     var body: some View {
         let rows = AppInfoRow.rows(for: app)
         if !rows.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Информация")
-                    .detailSectionTitle()
+            VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+                SectionHeader("Информация")
                 VStack(spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         if index > 0 {
@@ -24,8 +23,8 @@ struct AppDetailInfo: View {
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .background(AppPalette.elevated, in: .rect(cornerRadius: 20, style: .continuous))
+                .padding(.horizontal, AppSpacing.standard)
+                .background(AppPalette.surface, in: AppRadius.shape(AppRadius.card))
             }
         }
     }
@@ -45,9 +44,9 @@ struct AppDetailInfo: View {
             Text(row.value)
                 .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
         }
-        .font(.subheadline)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 13)
+        .font(.rowSubtitle)
+        .padding(.vertical, AppSpacing.compact)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 
@@ -60,11 +59,12 @@ struct AppDetailInfo: View {
                 Spacer(minLength: 0)
                 Image(systemName: row.symbol)
                     .font(.caption.bold())
-                    .foregroundStyle(AppPalette.accent)
+                    .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
-            .font(.subheadline)
-            .padding(.vertical, 13)
+            .font(.rowSubtitle)
+            .padding(.vertical, AppSpacing.compact)
+            .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .accessibilityHint(url.scheme == "mailto" ? "Написать письмо" : "Откроется в браузере")

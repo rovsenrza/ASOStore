@@ -19,7 +19,7 @@ struct ExpandableText: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: AppSpacing.compact) {
             styled
                 .lineLimit(isExpanded ? nil : Self.foldedLines)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -39,15 +39,15 @@ struct ExpandableText: View {
                 Button {
                     withAnimation(.detailReveal(reduceMotion: reduceMotion)) { isExpanded.toggle() }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: AppSpacing.tight) {
                         Text(isExpanded ? "Свернуть" : "Ещё")
                         Image(systemName: "chevron.down")
                             .font(.caption.weight(.bold))
                             .rotationEffect(.degrees(isExpanded ? 180 : 0))
                             .accessibilityHidden(true)
                     }
-                    .font(.body.weight(.medium))
-                    .frame(minHeight: 32)
+                    .font(.bodyText.weight(.medium))
+                    .frame(minHeight: 44)
                     .contentShape(.rect)
                 }
                 .accessibilityHint(isExpanded ? "Свернуть текст" : "Показать текст полностью")
@@ -57,7 +57,7 @@ struct ExpandableText: View {
 
     private var styled: some View {
         Text(text)
-            .font(.body)
+            .font(.bodyText)
             .lineSpacing(3)
     }
 }

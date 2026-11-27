@@ -18,13 +18,12 @@ struct AppDetailScreenshots: View {
 
     var body: some View {
         if !app.screenshots.isEmpty || !app.screenshotTitles.isEmpty {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Предпросмотр")
-                    .detailSectionTitle()
+            VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+                SectionHeader("Предпросмотр")
                     .padding(.horizontal, inset)
 
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: 12) {
+                    LazyHStack(spacing: AppSpacing.cozy) {
                         if app.screenshots.isEmpty {
                             // Illustrative screens for previews; the catalog never sends titles.
                             ForEach(Array(app.screenshotTitles.enumerated()), id: \.offset) { index, title in
@@ -51,12 +50,11 @@ struct AppDetailScreenshots: View {
         } label: {
             ScreenshotImage(url: url)
                 .frame(width: shotSize.width, height: shotSize.height)
-                .clipShape(.rect(cornerRadius: 26, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(AppPalette.separator.opacity(0.3), lineWidth: 0.5))
+                .clipShape(AppRadius.shape(AppRadius.card))
+                .overlay(AppRadius.shape(AppRadius.card).strokeBorder(AppPalette.separator, lineWidth: 0.5))
         }
         .buttonStyle(PressableStyle(scale: reduceMotion ? 1 : 0.97))
         .zoomTransitionSource(id: index, in: zoomNamespace)
-        .scrollShrink(reduceMotion ? 1 : 0.94)
         .accessibilityLabel("Снимок экрана \(index + 1) из \(app.screenshots.count)")
         .accessibilityHint("Открыть на весь экран")
         .accessibilityAddTraits(.isImage)

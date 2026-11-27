@@ -123,6 +123,23 @@ struct AppDetailMappingTests {
         #expect(app.earlierVersions.last?.notes == "")
     }
 
+    /// Bug 8: a list row dates an app by `published_at ?? released_at`; the page now does the same.
+    @Test func theUpdatedDateIsTheOneAListRowShows() throws {
+        let published = "2026-10-05T08:00:00Z"
+        let app = StoreApp(try detail { data in
+            var latest = data["latest_version"] as? [String: Any] ?? [:]
+            latest["published_at"] = published
+            data["latest_version"] = latest
+        })
+        #expect(app.updatedAt == ISO8601DateFormatter().date(from: published))
+        // Not the (earlier) release date the page used to show.
+        #expect(app.updatedAt != ISO8601DateFormatter().date(from: "2026-09-22T21:42:26Z"))
+
+        // Without `published_at` (older servers) it is the release date, as before.
+        let older = StoreApp(try detail())
+        #expect(older.updatedAt == ISO8601DateFormatter().date(from: "2026-09-22T21:42:26Z"))
+    }
+
     @Test func zeroDownloadsAreNotShown() throws {
         let app = StoreApp(try detail { $0["downloads"] = 0 })
 

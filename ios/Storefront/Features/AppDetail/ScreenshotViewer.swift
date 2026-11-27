@@ -38,12 +38,14 @@ struct ScreenshotViewer: View {
                     .labelStyle(.iconOnly)
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
-                    .frame(width: min(scaledCloseSize, 60), height: min(scaledCloseSize, 60))
-                    .glassCircle()
+                    .frame(width: min(max(scaledCloseSize, 44), 60), height: min(max(scaledCloseSize, 44), 60))
+                    // Over content in a full-screen cover system chrome is not available: a dark
+                    // material circle on every version.
+                    .background(.ultraThinMaterial, in: Circle())
             }
-            .padding(16)
+            .padding(AppSpacing.standard)
         }
-        // Always a dark room: the close button's glass and the page dots stay readable over
+        // Always a dark room: the close button and the page dots stay readable over
         // bright screenshots in light mode too.
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
