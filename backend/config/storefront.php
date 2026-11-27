@@ -124,6 +124,13 @@ return [
         'url_scheme' => 'storefront',
     ],
 
+    'clones' => [
+        // Per-device app clones (own bundle ID, name, icon). Off until the feature is proven on real
+        // devices; `devices` lists the device public IDs that may use it while it is off.
+        'enabled' => (bool) env('STOREFRONT_CLONES_ENABLED', false),
+        'devices' => array_values(array_filter(array_map('trim', explode(',', (string) env('STOREFRONT_CLONES_DEVICES', ''))))),
+    ],
+
     'catalog' => [
         // Stored media sizes (px). Icons and banners are small WebP files; screenshots are JPEG.
         // An icon shows at up to about 110 pt (330 px at 3x), a banner at one phone width.

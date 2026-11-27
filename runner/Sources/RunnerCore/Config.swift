@@ -39,7 +39,7 @@ public struct RunnerConfig: Sendable {
         self.cacheTTL = cacheTTL
     }
 
-    public static let currentVersion = "2.4.0"
+    public static let currentVersion = "2.5.0"
 
     /// Upper bound for STOREFRONT_RUNNER_CONCURRENCY. Signing runs on its own threads
     /// (Blocking.run), not on the cooperative pool, so the bound is CPU, memory and disk.

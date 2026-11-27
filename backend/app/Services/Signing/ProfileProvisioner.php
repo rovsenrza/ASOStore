@@ -4,6 +4,7 @@ namespace App\Services\Signing;
 
 use App\Enums\DeviceRegistrationStatus;
 use App\Models\AppArtifact;
+use App\Models\AppClone;
 use App\Models\AppleTeam;
 use App\Models\Certificate;
 use App\Models\Device;
@@ -15,8 +16,10 @@ use App\Services\Apple\AppleCredentialsException;
 use App\Services\Apple\AppleException;
 use App\Services\Apple\AppleIntegration;
 use App\Services\Apple\AppleRetryableException;
+use App\Services\Apple\BundleIdResources;
 use App\Services\Audit\Actor;
 use App\Services\Audit\AuditService;
+use App\Services\InstantCerts\ExternalSigning;
 use App\Services\Pipeline\RetryLater;
 use Closure;
 use Illuminate\Console\Application;
@@ -42,12 +45,14 @@ class ProfileProvisioner
         private readonly AppleIntegration $apple,
         private readonly AuditService $audit,
         private readonly AppGroupProvisioner $appGroups,
+        private readonly BundleIdResources $bundleIds,
     ) {}
 
     /**
      * Profiles for the app and each of its extensions (one per bundle ID); returns the app's.
+     * A clone gets its own bundle IDs (`.c<number>`), so its own profiles and App IDs.
      */
-    public function ensure(AppArtifact $artifact, Device $device): SigningProfile
+    public function ensure(AppArtifact $artifact, Device $device, ?AppClone $clone = null): SigningProfile
     {
         $registration = $device->latestRegistration;
         if ($registration?->status !== DeviceRegistrationStatus::Eligible || $registration->apple_device_id === null) {
@@ -56,15 +61,15 @@ class ProfileProvisioner
 
         $team = $registration->team;
         if ($team->isExternal()) {
-            return app(\App\Services\InstantCerts\ExternalSigning::class)->profileFor($artifact, $device, $team);
+            return app(ExternalSigning::class)->profileFor($artifact, $device, $team, $clone);
         }
         $this->assertEligible($artifact, $team);
-        $bundle = $artifact->signingBundleIdentifier($team);
+        $bundle = $artifact->signingBundleIdentifier($team, $clone);
         $certificate = $this->certificate($team->id);
 
         // The page warm-up and the install may ask at once: one maker per (device, app).
         return $this->locked("signing-profiles:{$device->id}:{$bundle}",
-            fn () => $this->makeProfiles($artifact, ProfileTarget::forDevice($registration, $device), $certificate, $bundle));
+            fn () => $this->makeProfiles($artifact, ProfileTarget::forDevice($registration, $device), $certificate, $bundle, $clone));
     }
 
     /**
@@ -106,13 +111,13 @@ class ProfileProvisioner
         }
     }
 
-    private function makeProfiles(AppArtifact $artifact, ProfileTarget $target, Certificate $certificate, string $bundle): SigningProfile
+    private function makeProfiles(AppArtifact $artifact, ProfileTarget $target, Certificate $certificate, string $bundle, ?AppClone $clone = null): SigningProfile
     {
         $team = $target->team;
         $name = (string) $artifact->app?->name;
 
         $capabilities = Capabilities::fromEntitlements($artifact->inspection['entitlements'] ?? []);
-        $extensions = array_map(fn (array $extension) => $extension + ['capabilities' => Capabilities::fromEntitlements($extension['entitlements'])], $artifact->signingExtensions($team));
+        $extensions = array_map(fn (array $extension) => $extension + ['capabilities' => Capabilities::fromEntitlements($extension['entitlements'])], $artifact->signingExtensions($team, $clone));
         // One App Group per app, shared by the app and its extensions, named after the signing ID.
         $needsGroup = in_array('APP_GROUPS', array_merge($capabilities, ...array_column($extensions, 'capabilities')), true);
         $group = $needsGroup ? 'group.'.$bundle : null;
@@ -231,10 +236,10 @@ class ProfileProvisioner
      *
      * @return list<array{path: string, bundle_identifier: string, profile: SigningProfile}>
      */
-    public function extensionProfiles(AppArtifact $artifact, SigningProfile $main): array
+    public function extensionProfiles(AppArtifact $artifact, SigningProfile $main, ?AppClone $clone = null): array
     {
         $profiles = [];
-        foreach ($artifact->signingExtensions($main->team) as $extension) {
+        foreach ($artifact->signingExtensions($main->team, $clone) as $extension) {
             // Made with the app's profile: the same device, or the same device set.
             $profile = SigningProfile::query()
                 ->where(['apple_team_id' => $main->apple_team_id, 'bundle_identifier' => $extension['bundle_identifier']])
@@ -264,6 +269,7 @@ class ProfileProvisioner
             $group = null; // assigned just now
         }
 
+        $recorded = false;
         try {
             $certificate->apple_certificate_id ??= $this->apple->findCertificate($team, $certificate->serial_number)
                 ?? throw new SigningUnavailable('CERTIFICATE_NOT_IN_TEAM', 'Apple does not list the runner certificate for this team.');
@@ -279,7 +285,7 @@ class ProfileProvisioner
                 }
             }
 
-            $bundleResource = $this->apple->ensureBundleId($team, $bundle, $name);
+            $bundleResource = $this->bundleIds->ensure($team, $bundle, $name, $recorded);
             // Before the profile: Apple builds its entitlements from the App ID's capabilities and groups.
             $this->apple->ensureCapabilities($team, $bundleResource, $capabilities);
             if ($group !== null) {
@@ -300,6 +306,10 @@ class ProfileProvisioner
         } catch (AppleCredentialsException $e) {
             throw new SigningUnavailable('APPLE_NOT_CONNECTED', $e->getMessage());
         } catch (AppleException $e) {
+            // A recorded App ID Apple refuses (deleted there since) is searched for again next time.
+            if ($recorded) {
+                $this->bundleIds->forget($team, $bundle);
+            }
             throw new SigningUnavailable($e->reason === 'APPLE_NOT_CONNECTED' ? 'APPLE_NOT_CONNECTED' : 'PROFILE_CREATION_FAILED', $e->getMessage());
         }
 

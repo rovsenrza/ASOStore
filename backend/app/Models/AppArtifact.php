@@ -147,8 +147,17 @@ class AppArtifact extends Model
      * holds these. A build for another team gets that team's ID appended
      * (com.ruappstore.vk.wu5y6g68j9). Ru App Store variants are already one per team.
      * Without a team: the base ID, which team eligibility is granted for.
+     *
+     * A clone (a per-device copy of the app) appends `.c<number>` to whatever the above yields.
      */
-    public function signingBundleIdentifier(?AppleTeam $team = null): string
+    public function signingBundleIdentifier(?AppleTeam $team = null, ?AppClone $clone = null): string
+    {
+        $id = $this->baseSigningBundleIdentifier($team);
+
+        return $clone === null ? $id : $id.'.c'.$clone->number;
+    }
+
+    private function baseSigningBundleIdentifier(?AppleTeam $team): string
     {
         $listing = CatalogApp::withTrashed()->find($this->app_id);
         $base = (string) ($listing?->bundle_identifier ?: $this->bundle_identifier);
@@ -168,13 +177,14 @@ class AppArtifact extends Model
      * App extensions and the bundle IDs they are signed with. An extension whose ID
      * extends the app's keeps its suffix under the signing ID
      * (org.example.app.tunnel → com.ruappstore.app.tunnel); any other keeps its last part.
+     * For a clone they hang off the clone's ID (com.ruappstore.app.c2.tunnel).
      *
      * @return list<array{path: string, source_bundle_identifier: string, bundle_identifier: string, entitlements: array<string, mixed>}>
      */
-    public function signingExtensions(?AppleTeam $team = null): array
+    public function signingExtensions(?AppleTeam $team = null, ?AppClone $clone = null): array
     {
         $original = (string) $this->bundle_identifier;
-        $target = $this->signingBundleIdentifier($team);
+        $target = $this->signingBundleIdentifier($team, $clone);
         $appPath = rtrim((string) ($this->inspection['bundle']['path'] ?? ''), '/').'/';
 
         $extensions = [];

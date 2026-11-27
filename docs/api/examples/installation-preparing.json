@@ -4,6 +4,7 @@
     "status": "PREPARING",
     "status_reason": null,
     "app": { "id": "01m3by6km065c4v6e72eecghqw", "name": "Focus Notes", "icon_url": null },
+    "clone": null,
     "version": "1.0.0",
     "build_number": "42",
     "preparation": { "stage": "SIGNING", "progress": 0.5 },

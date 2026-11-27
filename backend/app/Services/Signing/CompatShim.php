@@ -3,7 +3,9 @@
 namespace App\Services\Signing;
 
 use App\Models\AppArtifact;
+use App\Models\AppClone;
 use Illuminate\Support\Facades\Log;
+use LogicException;
 
 /**
  * The launch-compatibility shim (ios/compat-shim/RuStoreCompat.dylib) the runner injects
@@ -49,6 +51,9 @@ class CompatShim
         'sideloadFixerLol.dylib',
     ];
 
+    /** The push-notification relays: not injected into a clone (it has no push). VKRelay is not here: a clone keeps its Face-ID-only variant. */
+    public const PUSH_RELAY_NAMES = [self::RELAY_NAME, self::AVITO_RELAY_NAME, self::YAQIN_RELAY_NAME, self::TG_RELAY_NAME];
+
     private ?string $encoded = null;
 
     public function enabled(): bool
@@ -57,12 +62,17 @@ class CompatShim
     }
 
     /**
-     * The dylibs to inject for one artifact, in the runner's lease shape.
+     * The dylibs to inject for one artifact, in the runner's lease shape. A clone gets the
+     * original's set minus the push relays (PUSH_RELAY_NAMES), and always the shim (see cloneDylibsFor);
+     * VK's relay-named dylib stays, as the Face-ID-only variant.
      *
      * @return list<array{name: string, content: string}>
      */
-    public function dylibsFor(AppArtifact $artifact, ?string $deviceUdid = null): array
+    public function dylibsFor(AppArtifact $artifact, ?string $deviceUdid = null, bool $clone = false): array
     {
+        if ($clone) {
+            return $this->cloneDylibsFor($artifact);
+        }
         // A build published «as is» is only re-signed: nothing of ours goes into it — except the
         // plain App-Group/keychain shim for the builds listed «as is + shim». Listed on purpose, so
         // they get it even when the IPA carries no entitlements (a stripped, unsigned binary).
@@ -176,6 +186,55 @@ class CompatShim
         }
 
         return $dylibs;
+    }
+
+    /**
+     * Why a clone of this app cannot be signed, or null when it can: the app is on the shim skip list,
+     * gets the sideload-bypass set or is published plainly «as is» (neither is device-tested as a clone),
+     * or the shim itself is unavailable. Checked before a clone build is provisioned and before it is
+     * leased, so an unsupported clone fails its own build and never the runner's queue. Cheap: it only
+     * checks that the shim file exists (the app page asks for every app), never reads it.
+     */
+    public function cloneUnsupportedReason(AppArtifact $artifact): ?string
+    {
+        if ($this->skipped($artifact)) {
+            return "Clones are not supported for {$artifact->bundle_identifier}.";
+        }
+        if ($this->hasSideloadBypass($artifact)) {
+            return "Clones are not supported for {$artifact->bundle_identifier} (sideload bypass).";
+        }
+        if ($this->asIs($artifact) && ! $this->asIsWithShim($artifact)) {
+            return "Clones are not supported for {$artifact->bundle_identifier} (published as is).";
+        }
+        if (! $this->enabled()) {
+            return "Clones need the compat shim, which is unavailable (clone of {$artifact->bundle_identifier}).";
+        }
+
+        return null;
+    }
+
+    /**
+     * A clone's dylibs: the original's set minus the push relays (it has no push), with the shim always
+     * first. The shim carries the clone's keychain isolation (RuStoreKeychainGroup): without it the clone
+     * would share the original's login, so a clone with no shim is refused, never signed.
+     * The original's set is computed without a device: VK then gets its Face-ID-only variant (same name,
+     * no relay/call code), never the full relay, and Avito's per-device relay drops out.
+     *
+     * @return list<array{name: string, content: string}>
+     */
+    private function cloneDylibsFor(AppArtifact $artifact): array
+    {
+        if (($reason = $this->cloneUnsupportedReason($artifact)) !== null) {
+            throw new LogicException($reason);
+        }
+        // The file can vanish (a deploy) after the check above: still no clone without the shim.
+        $content = $this->encoded() ?? throw new LogicException("Clones need the compat shim, which is unavailable (clone of {$artifact->bundle_identifier}).");
+        $others = array_filter(
+            $this->dylibsFor($artifact),
+            fn (array $dylib) => $dylib['name'] !== self::NAME && ! in_array($dylib['name'], self::PUSH_RELAY_NAMES, true),
+        );
+
+        return [['name' => self::NAME, 'content' => $content], ...array_values($others)];
     }
 
     /**
@@ -661,9 +720,16 @@ class CompatShim
      * (VKRelay, AvitoRelay and TGRelay return early when the bundle is an .appex); the MAX/VTB hooks
      * do not guard themselves yet, so an app carrying one of them is still kept out of its extensions.
      */
-    public function injectsIntoExtensions(AppArtifact $artifact): bool
+    public function injectsIntoExtensions(AppArtifact $artifact, bool $clone = false): bool
     {
-        $names = array_column($this->dylibsFor($artifact), 'name');
+        if ($clone) {
+            // The shim also pins the keychain of the clone's extensions to the clone's group, so it runs
+            // in every extension, whatever else the clone carries (cloneDylibsFor throws without a shim).
+            $this->cloneDylibsFor($artifact);
+
+            return collect($artifact->inspection['nested_bundles'] ?? [])->contains(fn ($nested) => ($nested['type'] ?? null) === 'extension');
+        }
+        $names = array_column($this->dylibsFor($artifact, clone: $clone), 'name');
         // The shim must reach the extensions so their App-Group lookups are mapped the same way the
         // main app's are. The listed relay dylibs ride on the main binary only and no-op in an
         // extension (so zsign -P injecting them there is harmless), so they do not disqualify it.
@@ -696,19 +762,30 @@ class CompatShim
     /**
      * The IPA's own bundle ID, when the app must keep seeing it (KeptBundleIds) and signing
      * gives it another one. The runner records it in Info.plist and the shim answers the
-     * app's bundle-ID lookups with it.
+     * app's bundle-ID lookups with it. A clone (its `.cN` ID is never shown to a vendor) gets the vendor ID
+     * whenever the original sees it: signed under it, or kept.
      */
-    public function originalBundleFor(AppArtifact $artifact): ?string
+    public function originalBundleFor(AppArtifact $artifact, ?AppClone $clone = null): ?string
     {
         $original = $artifact->bundle_identifier;
+        if (! $this->enabled() || ! is_string($original)) {
+            return null;
+        }
+        $kept = app(KeptBundleIds::class)->matches($original);
+        if ($clone !== null) {
+            // A clone always carries the shim, so it can always answer. What a vendor server saw from the
+            // original it must see from the clone: the vendor's ID when the original is signed under it
+            // (nothing else would be told) or already gets it as a kept ID; never the clone's `.cN` ID.
+            return $original === $artifact->signingBundleIdentifier() || $kept ? $original : null;
+        }
         // A plain «as is» build carries nothing of ours, so nothing could answer the lookups; an
         // «as is + shim» build has the shim, so a listed one can still see its vendor bundle ID.
         $untouched = $this->asIs($artifact) && ! $this->asIsWithShim($artifact);
-        if (! $this->enabled() || $untouched || ! is_string($original) || $original === $artifact->signingBundleIdentifier()) {
+        if ($untouched || $original === $artifact->signingBundleIdentifier()) {
             return null;
         }
 
-        return app(KeptBundleIds::class)->matches($original) ? $original : null;
+        return $kept ? $original : null;
     }
 
     private function encoded(): ?string

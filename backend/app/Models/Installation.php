@@ -19,6 +19,7 @@ use Illuminate\Support\Carbon;
  * @property int $app_id
  * @property int $artifact_id
  * @property int|null $signed_build_id
+ * @property int|null $app_clone_id
  * @property Carbon|null $delivered_at
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
@@ -38,7 +39,7 @@ class Installation extends Model
      */
     protected $attributes = ['status' => 'PREPARING'];
 
-    protected $fillable = ['user_id', 'device_id', 'app_id', 'artifact_id', 'signed_build_id', 'status', 'status_reason', 'delivered_at'];
+    protected $fillable = ['user_id', 'device_id', 'app_id', 'artifact_id', 'signed_build_id', 'app_clone_id', 'status', 'status_reason', 'delivered_at'];
 
     protected function casts(): array
     {
@@ -51,6 +52,14 @@ class Installation extends Model
     public function app(): BelongsTo
     {
         return $this->belongsTo(CatalogApp::class, 'app_id')->withTrashed();
+    }
+
+    /**
+     * @return BelongsTo<AppClone, $this>
+     */
+    public function clone(): BelongsTo
+    {
+        return $this->belongsTo(AppClone::class, 'app_clone_id')->withTrashed();
     }
 
     /**

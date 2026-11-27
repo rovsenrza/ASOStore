@@ -2576,6 +2576,160 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /apps/{id}/clones:
+    get:
+      tags: [Install]
+      operationId: listAppClones
+      summary: This device's clones of an app, oldest first
+      description: |
+        Only the calling device's clones, with the install CTA of each. Every clone endpoint answers
+        404 CLONES_DISABLED while clones are off for the device (see `clones_enabled` on the app page).
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "200":
+          description: Clones
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CloneListResponse" }
+              examples:
+                clones: { externalValue: examples/clones-list.json }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Install]
+      operationId: createAppClone
+      summary: Create a clone of an app on the calling device and start installing it
+      description: |
+        Same access rules and error codes as `POST /apps/{id}/prepare` (an ended subscription answers
+        403 SUBSCRIPTION_REQUIRED), plus:
+          - 409 APP_NOT_INSTALLED: the app itself has not been installed (DELIVERED) on this device yet
+          - 409 CLONE_UNSUPPORTED: the storefront app, or an app clones cannot be made of
+          - 422 VALIDATION_FAILED: `display_name` is 1-30 characters after control characters (\p{Cc}) are removed and it is trimmed (default "<App> <number>" when omitted);
+            `icon` is a square PNG or JPEG, 180 to 4096 px, at most 5 MB
+        The response is 202 while signing starts and 200 when a ready build is reused, as for prepare. Poll
+        `GET /installations/{id}` and authorize as for any install. A refused request creates no clone.
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                display_name: { type: string, minLength: 1, maxLength: 30 }
+                icon: { type: string, format: binary, description: 'Square PNG or JPEG, 180 to 4096 px, up to 5 MB. Omit to keep the original icon.' }
+      responses:
+        "200":
+          description: Created; a ready build is reused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CloneCreatedResponse" }
+        "202":
+          description: Created; signing started
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CloneCreatedResponse" }
+              examples:
+                created: { externalValue: examples/clone-created.json }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /clones/{clone}:
+    patch:
+      tags: [Install]
+      operationId: updateClone
+      summary: Rename a clone or change its icon
+      description: |
+        Takes effect on the clone's next `prepare` (a clone already on the phone needs a reinstall to show it).
+        Send `icon` as multipart with `POST` and `_method=PATCH` (PHP does not read multipart bodies of PATCH requests);
+        a JSON body is fine for `display_name` and `reset_icon` alone. A new `icon` wins over `reset_icon`.
+        Another device's clone answers 404.
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CloneId"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                display_name: { type: string, minLength: 1, maxLength: 30 }
+                icon: { type: string, format: binary }
+                reset_icon: { type: boolean, description: 'Back to the original app''s icon.' }
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name: { type: string, minLength: 1, maxLength: 30 }
+                reset_icon: { type: boolean }
+      responses:
+        "200":
+          description: Updated clone
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CloneResponse" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Install]
+      operationId: deleteClone
+      summary: Forget a clone
+      description: 'Removes the record only; the customer deletes the icon from the home screen. Its number is not reused.'
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CloneId"
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /clones/{clone}/prepare:
+    post:
+      tags: [Install]
+      operationId: prepareClone
+      summary: Install or update a clone
+      description: 'As `POST /apps/{id}/prepare`, for one clone: its own installation and signed build. Repeated calls return the same active installation.'
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CloneId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Already prepared
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InstallationResponse" }
+        "202":
+          description: Preparation started; poll GET /installations/{id}
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InstallationResponse" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
   /storefront/install:
     post:
       tags: [Install]
@@ -3532,6 +3686,12 @@ components:
       required: true
       schema: { $ref: "#/components/schemas/PublicId" }
 
+    CloneId:
+      name: clone
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/PublicId" }
+
     TeamId:
       name: team
       in: path
@@ -3668,6 +3828,9 @@ components:
         - INTERNAL
         - DELTA_CORE_MISSING
         - SUBSCRIPTION_REQUIRED
+        - CLONES_DISABLED
+        - APP_NOT_INSTALLED
+        - CLONE_UNSUPPORTED
 
     Error:
       type: object
@@ -3900,8 +4063,11 @@ components:
       allOf:
         - $ref: "#/components/schemas/AppSummary"
         - type: object
-          required: [description, release_notes, screenshots, support_url, privacy_url]
+          required: [description, release_notes, screenshots, support_url, privacy_url, clones_enabled]
           properties:
+            clones_enabled:
+              type: boolean
+              description: 'Clones may be offered for this app on the calling device: false for apps that cannot be cloned (the storefront app, apps on the shim skip list). While clones are being proven it is true only for the devices on the server''s allow-list.'
             description: { type: [string, "null"] }
             release_notes: { type: [string, "null"] }
             support_url: { type: [string, "null"] }
@@ -5276,7 +5442,7 @@ components:
 
     Installation:
       type: object
-      required: [id, status, status_reason, app, version, build_number, preparation, delivered_at, created_at, updated_at]
+      required: [id, status, status_reason, app, clone, version, build_number, preparation, delivered_at, created_at, updated_at]
       properties:
         id: { $ref: "#/components/schemas/PublicId" }
         status: { type: string, enum: [PREPARING, READY_TO_INSTALL, AUTHORIZED, MANIFEST_FETCHED, DELIVERED, FAILED, EXPIRED] }
@@ -5288,6 +5454,17 @@ components:
             id: { $ref: "#/components/schemas/PublicId" }
             name: { type: string }
             icon_url: { type: [string, "null"] }
+        clone:
+          description: 'The per-device copy this installation is for (its own name and icon); null for the app itself. `app` always describes the original.'
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [id, number, display_name, icon_url]
+              properties:
+                id: { $ref: "#/components/schemas/PublicId" }
+                number: { type: integer, minimum: 2 }
+                display_name: { type: string }
+                icon_url: { type: [string, "null"] }
         version: { type: [string, "null"] }
         build_number: { type: [string, "null"] }
         preparation:
@@ -5305,6 +5482,44 @@ components:
         - $ref: "#/components/schemas/SuccessEnvelope"
         - properties:
             data: { $ref: "#/components/schemas/Installation" }
+
+    Clone:
+      type: object
+      description: 'A per-device copy of an app: its own bundle ID, home-screen name and icon, and its own data and keychain.'
+      required: [id, number, display_name, icon_url, install_state]
+      properties:
+        id: { $ref: "#/components/schemas/PublicId" }
+        number: { type: integer, minimum: 2, description: 'The original is 1 implicitly; clones count up from 2 per app and device. A number is never reused.' }
+        display_name: { type: string, minLength: 1, maxLength: 30 }
+        icon_url:
+          type: [string, "null"]
+          description: 'The 180 px icon the customer picked; null while the clone keeps the original app''s icon.'
+        install_state: { $ref: "#/components/schemas/InstallState" }
+
+    CloneListResponse:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/Clone" }
+
+    CloneResponse:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - properties:
+            data: { $ref: "#/components/schemas/Clone" }
+
+    CloneCreatedResponse:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - properties:
+            data:
+              type: object
+              required: [clone, installation]
+              properties:
+                clone: { $ref: "#/components/schemas/Clone" }
+                installation: { $ref: "#/components/schemas/Installation" }
 
     Import:
       type: object

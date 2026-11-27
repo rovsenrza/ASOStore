@@ -53,6 +53,9 @@ enum ErrorCode: string
     case Internal = 'INTERNAL';
     case DeltaCoreMissing = 'DELTA_CORE_MISSING';
     case SubscriptionRequired = 'SUBSCRIPTION_REQUIRED';
+    case ClonesDisabled = 'CLONES_DISABLED';
+    case AppNotInstalled = 'APP_NOT_INSTALLED';
+    case CloneUnsupported = 'CLONE_UNSUPPORTED';
 
     public function httpStatus(): int
     {
@@ -61,13 +64,13 @@ enum ErrorCode: string
             self::InvalidCredentials, self::TotpInvalid, self::EnrollmentPayloadInvalid, self::ClaimInvalid => 422,
             self::Unauthenticated, self::SessionExpired, self::TotpRequired => 401,
             self::Forbidden, self::AccountSuspended, self::EmailNotVerified, self::DeviceNotEligible, self::IncompatibleDevice, self::SubscriptionRequired => 403,
-            self::NotFound => 404,
+            self::NotFound, self::ClonesDisabled => 404,
             self::MethodNotAllowed => 405,
             self::InstallTokenExpired => 410,
             self::Conflict, self::IllegalStateTransition, self::ActivationAlreadyUsed, self::DevicePendingApple,
             self::QuotaExhausted, self::NoEligibleTeam, self::ArtifactNotInstallable, self::DuplicateArtifact,
             self::VersionExists, self::EncryptedBinary, self::IdempotencyConflict, self::UploadCorrupt,
-            self::SourceTypeNotPublishable,
+            self::SourceTypeNotPublishable, self::AppNotInstalled, self::CloneUnsupported,
             self::DeviceLimitReached, self::DeviceOwnedElsewhere, self::DeviceTargetRequired, self::DeviceSlotRequired => 409,
             self::UploadIncomplete, self::DeltaCoreMissing => 422,
             self::RateLimited => 429,
@@ -122,6 +125,9 @@ enum ErrorCode: string
             self::ServiceUnavailable => 'Сервис временно недоступен.',
             self::Internal => 'Внутренняя ошибка. Попробуйте позже.',
             self::DeltaCoreMissing => 'Общая часть сборки не загружена.',
+            self::ClonesDisabled => 'Клоны приложений пока недоступны.',
+            self::AppNotInstalled => 'Сначала установите это приложение на устройство, затем создайте клон.',
+            self::CloneUnsupported => 'Для этого приложения клоны не поддерживаются.',
         };
     }
 }

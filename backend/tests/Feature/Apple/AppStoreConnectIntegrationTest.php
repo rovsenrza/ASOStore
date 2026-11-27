@@ -1,11 +1,13 @@
 <?php
 
 use App\Enums\AppleDeviceStatus;
+use App\Models\AppleBundleId;
 use App\Models\AppleCredential;
 use App\Services\Apple\AppleCredentialsException;
 use App\Services\Apple\AppleException;
 use App\Services\Apple\AppleRetryableException;
 use App\Services\Apple\AppStoreConnectIntegration;
+use App\Services\Apple\BundleIdResources;
 use App\Services\Apple\SecretStore;
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
@@ -155,4 +157,44 @@ it('honours Retry-After and counts rate limits', function () {
 it('never stores the private key in the database', function () {
     expect(AppleCredential::sole()->vault_reference)->toStartWith('encrypted-file:')
         ->and(json_encode(AppleCredential::sole()->toArray()))->not->toContain('PRIVATE KEY');
+});
+
+it('looks an App ID up at Apple once, so clone IDs never add pages to the original\'s search', function () {
+    // Apple's filter[identifier] is a prefix match: every clone ID (and its extensions) is listed with the original.
+    $created = [];
+    Http::fake(function (Request $request) use (&$created) {
+        if ($request->method() === 'POST') {
+            $identifier = $request->data()['data']['attributes']['identifier'];
+            $created[] = $identifier;
+
+            return Http::response(['data' => ['type' => 'bundleIds', 'id' => 'ID_'.$identifier]], 201);
+        }
+        parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
+        $prefix = $query['filter']['identifier'] ?? '';
+        $all = array_merge(['com.ruappstore.vk'], $created);
+
+        return Http::response(['data' => array_values(array_map(
+            fn (string $identifier) => ['id' => $identifier === 'com.ruappstore.vk' ? 'MAIN_ID' : 'ID_'.$identifier, 'attributes' => ['identifier' => $identifier]],
+            array_filter($all, fn (string $identifier) => str_starts_with($identifier, $prefix)),
+        ))]);
+    });
+    $resources = new BundleIdResources($this->apple);
+    $searches = fn (string $identifier) => Http::recorded(fn (Request $request) => $request->method() === 'GET'
+        && str_contains(urldecode($request->url()), "filter[identifier]={$identifier}&"))->count();
+
+    expect($resources->ensure($this->team, 'com.ruappstore.vk', 'VK'))->toBe('MAIN_ID');
+    foreach (range(2, 6) as $number) {
+        foreach (['', '.share'] as $suffix) {
+            expect($resources->ensure($this->team, "com.ruappstore.vk.c{$number}{$suffix}", 'VK'))->toBe("ID_com.ruappstore.vk.c{$number}{$suffix}");
+        }
+    }
+
+    // Again, for the original and a clone: from the record, no request to Apple.
+    $sent = Http::recorded()->count();
+    expect($resources->ensure($this->team, 'com.ruappstore.vk', 'VK', $recorded))->toBe('MAIN_ID')
+        ->and($recorded)->toBeTrue()
+        ->and($resources->ensure($this->team, 'com.ruappstore.vk.c3', 'VK'))->toBe('ID_com.ruappstore.vk.c3')
+        ->and(Http::recorded()->count())->toBe($sent)
+        ->and($searches('com.ruappstore.vk'))->toBe(1)
+        ->and(AppleBundleId::query()->where('apple_team_id', $this->team->id)->count())->toBe(11);
 });

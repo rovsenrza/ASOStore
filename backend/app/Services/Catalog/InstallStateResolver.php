@@ -6,6 +6,7 @@ use App\Enums\DeviceRegistrationStatus;
 use App\Enums\ErrorCode;
 use App\Enums\InstallationStatus;
 use App\Enums\InstallStateStatus;
+use App\Models\AppClone;
 use App\Models\CatalogApp;
 use App\Models\Device;
 use App\Models\Installation;
@@ -39,6 +40,33 @@ class InstallStateResolver
      */
     public function resolve(CatalogApp $app, ?User $user): array
     {
+        return $this->resolveFor($app, $user, null);
+    }
+
+    /**
+     * The same CTA for one clone of an app: it follows the clone's own installation, and only on
+     * the device the clone belongs to.
+     *
+     * @return array{status: string, reason: string|null, progress: float|null, installation_id: string|null}
+     */
+    public function resolveClone(AppClone $clone, User $user): array
+    {
+        $clone->loadMissing('app.publishedArtifact');
+        if ($clone->trashed() || $clone->app->trashed() || $clone->app->is_storefront) {
+            return $this->state(InstallStateStatus::Unavailable, ErrorCode::ArtifactNotInstallable);
+        }
+        if ($clone->user_id !== $user->id || $this->device($user)?->id !== $clone->device_id) {
+            return $this->state(InstallStateStatus::NotEligible, ErrorCode::DeviceNotEligible);
+        }
+
+        return $this->resolveFor($clone->app, $user, $clone);
+    }
+
+    /**
+     * @return array{status: string, reason: string|null, progress: float|null, installation_id: string|null}
+     */
+    private function resolveFor(CatalogApp $app, ?User $user, ?AppClone $clone): array
+    {
         $artifact = $app->publishedArtifact;
         if ($artifact === null) {
             return $this->state(InstallStateStatus::Unavailable, ErrorCode::ArtifactNotInstallable);
@@ -69,6 +97,7 @@ class InstallStateResolver
         $latest = Installation::query()
             ->with('signedBuild.profile')
             ->where(['device_id' => $device->id, 'app_id' => $app->id])
+            ->when($clone === null, fn ($query) => $query->whereNull('app_clone_id'), fn ($query) => $query->where('app_clone_id', $clone->id))
             ->latest('id')
             ->first();
         if ($latest === null) {
