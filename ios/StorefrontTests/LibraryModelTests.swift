@@ -12,8 +12,19 @@ struct LibraryModelTests {
     private let habitGarden = "01m3d8a1q2dp7bnm9mb9byagtv"
     private let frame = "01m3d8a1q4pka379a0fcr1j6vn"
 
-    private func library(_ fixture: String = "library-demo") async throws -> [InstallationDTO] {
-        try await APIClient.stubbed(StubTransport(body: Fixtures.data(fixture))).get("/library", as: [InstallationDTO].self).data
+    private func rawLibrary() async throws -> [InstallationDTO] {
+        try await APIClient.stubbed(StubTransport(body: Fixtures.data("library-demo"))).get("/library", as: [InstallationDTO].self).data
+    }
+
+    /// The demo library with Habit Garden delivered at 1.5, older than the catalog's 1.9.
+    private func library() async throws -> [InstallationDTO] {
+        try await rawLibrary().map { item in
+            guard item.app.id == habitGarden else { return item }
+            return InstallationDTO(
+                id: item.id, status: item.status, statusReason: item.statusReason, app: item.app, version: "1.5",
+                buildNumber: item.buildNumber, preparation: item.preparation, deliveredAt: item.deliveredAt, updatedAt: item.updatedAt
+            )
+        }
     }
 
     private func catalog() async throws -> [AppSummaryDTO] {
@@ -34,6 +45,13 @@ struct LibraryModelTests {
             preparation: .init(stage: nil, progress: status == .preparing ? 0.4 : nil),
             deliveredAt: delivered, updatedAt: updated
         )
+    }
+
+    private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+        for _ in 0 ..< 500 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(condition())
     }
 
     private func ids(_ items: [LibraryModel.Item]) -> [String] {
@@ -123,6 +141,30 @@ struct LibraryModelTests {
 
         #expect(sections.updates.isEmpty)
         #expect(ids(sections.installed) == [habitGarden])
+    }
+
+    // MARK: Versions
+
+    @Test func aDeliveredVersionAheadOfTheCatalogHasNoUpdate() async throws {
+        // Habit Garden: delivered 2.0.0, the catalog's latest is 1.9.
+        let sections = LibraryModel.sections(library: try await rawLibrary(), catalogApps: apps(try await catalog()))
+
+        #expect(sections.updates.isEmpty)
+        #expect(ids(sections.installed).contains(habitGarden))
+    }
+
+    @Test(arguments: [
+        ("1.9", "2.0.0", false),
+        ("1.10", "1.9", true),
+        ("1.9", "1.9", false),
+        ("2", "2.0.0", false),
+        ("2.0.1", "2.0", true),
+        ("2.0", "2.0.1", false),
+        ("2.0-beta", "2.0", true),
+        ("2.0", "2.0", false),
+    ])
+    func comparesVersionsByNumber(candidate: String, delivered: String, isNewer: Bool) {
+        #expect(LibraryModel.isNewer(candidate, than: delivered) == isNewer)
     }
 
     // MARK: One row per app
@@ -233,6 +275,35 @@ struct LibraryModelTests {
 
         guard case .unauthorized = model.state else { Issue.record("expected unauthorized, got \(model.state)"); return }
         #expect(model.sections().isEmpty)
+    }
+
+    @Test func returningToTheTabReloadsWhenTheCatalogPassWasCancelled() async throws {
+        let library = try await library()
+        let model = LibraryModel()
+        var loads = 0
+        let loader: LibraryModel.LibraryLoader = { loads += 1; return library }
+        let pages = Pages(try await catalog(), size: 50)
+
+        // The customer opens an app page while the catalog is loading: the load is cancelled.
+        let task = Task {
+            await model.reload(library: loader, catalog: { _ in
+                try await Task.sleep(for: .seconds(60))
+                return pages.page(1)
+            })
+        }
+        try await waitUntil { model.state.value != nil }
+        task.cancel()
+        await task.value
+
+        #expect(model.state.value != nil)
+        #expect(model.sections().updates.isEmpty)
+        #expect(model.isIncomplete)
+
+        await model.reloadIfNeeded(library: loader, catalog: { pages.page($0) })
+
+        #expect(loads == 2)
+        #expect(ids(model.sections().updates) == [habitGarden])
+        #expect(!model.isIncomplete)
     }
 
     @Test func returningToTheTabReloadsOnlyWhenStale() async throws {

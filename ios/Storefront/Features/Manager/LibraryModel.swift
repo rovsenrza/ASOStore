@@ -71,6 +71,9 @@ final class LibraryModel: ObservableObject {
     @Published private(set) var catalogApps: [String: StoreApp] = [:]
     private(set) var loadedAt: Date?
     private(set) var isLoading = false
+    /// The last load did not finish its catalog pass (cancelled by a push or a tab switch, or the
+    /// library failed): returning to the tab loads again instead of waiting for `staleAfter`.
+    private(set) var isIncomplete = true
 
     /// The catalog is paged at most this many times looking for the delivered apps.
     static let maxCatalogPages = 6
@@ -147,13 +150,28 @@ final class LibraryModel: ObservableObject {
         )
     }
 
-    /// The catalog says an update exists, and the delivered version is not already the latest.
+    /// The catalog says an update exists, and its version is newer than the delivered one. The
+    /// catalog's state is about this device's installs in general, so an older delivered build
+    /// of an app whose newer build was also delivered must not offer an «update» to a lower version.
     private static func updateIsPending(_ installation: InstallationDTO, _ catalogApp: StoreApp?) -> Bool {
         guard let catalogApp, catalogApp.installState == .updateAvailable else { return false }
-        if let delivered = installation.version, !catalogApp.version.isEmpty, delivered == catalogApp.version {
-            return false
+        guard let delivered = installation.version, !catalogApp.version.isEmpty else { return true }
+        return isNewer(catalogApp.version, than: delivered)
+    }
+
+    /// Whether `candidate` is a later version than `delivered`: dot-separated numbers compared
+    /// component by component, a missing component being 0 («2» equals «2.0»). A version with
+    /// anything but numbers in it cannot be ordered, so any difference counts as newer.
+    static func isNewer(_ candidate: String, than delivered: String) -> Bool {
+        let new = candidate.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        let old = delivered.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        guard !new.contains(nil), !old.contains(nil) else { return candidate != delivered }
+        for index in 0 ..< max(new.count, old.count) {
+            let lhs = index < new.count ? new[index] ?? 0 : 0
+            let rhs = index < old.count ? old[index] ?? 0 : 0
+            if lhs != rhs { return lhs > rhs }
         }
-        return true
+        return false
     }
 
     /// When an installation last changed; the newer of two entries for one app wins.
@@ -169,6 +187,7 @@ final class LibraryModel: ObservableObject {
         generation += 1
         let current = generation
         isLoading = true
+        isIncomplete = true
         defer { if current == generation { isLoading = false } }
 
         if owner != user {
@@ -190,6 +209,7 @@ final class LibraryModel: ObservableObject {
             state = .loaded(items)
             catalogApps = found
             loadedAt = now()
+            isIncomplete = false
         } catch is CancellationError {
             return
         } catch {
@@ -207,13 +227,12 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    /// Returning to the tab: reloads when a cancelled load left it on the skeleton, or when the
-    /// last load is old.
+    /// Returning to the tab: reloads when a cancelled load left it on the skeleton or without its
+    /// updates, or when the last complete load is old.
     func reloadIfNeeded(user: String? = nil, library: LibraryLoader, catalog: CatalogLoader) async {
         guard !isLoading else { return }
-        if case .loading = state {
-            await reload(user: user, library: library, catalog: catalog)
-        } else if let loadedAt, now().timeIntervalSince(loadedAt) > Self.staleAfter {
+        let isStale = loadedAt.map { now().timeIntervalSince($0) > Self.staleAfter } ?? false
+        if isIncomplete || isStale {
             await reload(user: user, library: library, catalog: catalog)
         }
     }
@@ -246,7 +265,8 @@ final class LibraryModel: ObservableObject {
 }
 
 extension StoreApp {
-    /// The same app in another install state.
+    /// The same app in another install state. `installState` is a `let` in Core, so this copies every
+    /// field by hand: a field added to StoreApp must be added here too (package 6B: make it `var`).
     func withInstallState(_ state: InstallState) -> StoreApp {
         var copy = StoreApp(
             id: id, name: name, subtitle: subtitle, category: category, developer: developer,

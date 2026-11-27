@@ -173,21 +173,19 @@ final class CatalogUITests: XCTestCase {
 
     @MainActor
     func testManagerShowsServerInstallations() {
-        let app = launch(tab: "manager", extra: ["-mockSignedIn", "-mockLibrary", "demo"])
+        let app = launch(tab: "manager")
 
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Импортировать IPA с устройства")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Импортировать IPA по ссылке")).firstMatch.exists)
         XCTAssertTrue(app.staticTexts["Мои приложения"].waitForExistence(timeout: 10))
-        // Rows are combined for VoiceOver, so match inside any element's label.
-        let tempo = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Tempo")).firstMatch
-        XCTAssertTrue(tempo.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["На этом iPhone"].exists || app.staticTexts["Обновления"].exists)
-
-        // The import entries sit below the library and the list is lazy: scroll until they exist.
-        let file = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Файл с iPhone")).firstMatch
-        for _ in 0..<6 where !file.exists {
+        // Rows are combined for VoiceOver, so match inside any element's label. (The status
+        // itself can differ between runs: in-flight installations are resumed from disk.)
+        // «Мои импорты» sits above the library and the list is lazy: scroll until the row exists.
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Заметки Про")).firstMatch
+        for _ in 0..<6 where !row.exists {
             app.swipeUp()
         }
-        XCTAssertTrue(file.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "По ссылке")).firstMatch.exists)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
     }
 
     @MainActor
