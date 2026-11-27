@@ -25,6 +25,15 @@ final class CatalogListModel: ObservableObject {
     private var page = 0
     /// A reply to an older filter must not land in the new list.
     private var generation = 0
+    /// When the first page last arrived (a full reload or a quiet refresh).
+    private(set) var lastLoadedAt: Date?
+    /// The generation whose first-page request is running now.
+    private var loadingGeneration: Int?
+    /// Set while a quiet refresh runs, so a second one does not start beside it.
+    private var isRefreshing = false
+
+    /// A first-page request is running.
+    var isLoading: Bool { loadingGeneration != nil || isRefreshing }
 
     var apps: [StoreApp] { state.value ?? [] }
 
@@ -47,6 +56,8 @@ final class CatalogListModel: ObservableObject {
     func reload(_ catalog: CatalogRepository, fresh: Bool = false) async {
         generation += 1
         let current = generation
+        loadingGeneration = current
+        defer { if loadingGeneration == current { loadingGeneration = nil } }
         if fresh || state.value == nil { state = .loading }
         more = .idle
         do {
@@ -56,11 +67,43 @@ final class CatalogListModel: ObservableObject {
             total = result.total
             state = result.apps.isEmpty ? .empty : .loaded(result.apps.map(StoreApp.init))
             more = result.hasMore ? .idle : .exhausted
+            lastLoadedAt = .now
         } catch is CancellationError {
             return
         } catch {
             guard current == generation else { return }
             state = LoadState(error: error)
+        }
+    }
+
+    /// For a screen that comes back (its tab reappears, the app returns to the foreground): bring
+    /// the list up to date without a spinner. A list that is still loading, empty or showing an
+    /// error is simply loaded again; a list on screen is only refreshed once `interval` seconds
+    /// have passed since it last arrived, so flipping between tabs does not hit the server.
+    func refreshIfStale(_ catalog: CatalogRepository, olderThan interval: TimeInterval = 60, now: Date = .now) async {
+        guard !isLoading else { return }
+        guard case .loaded = state else {
+            await reload(catalog)
+            return
+        }
+        guard more != .loading, lastLoadedAt.map({ now.timeIntervalSince($0) >= interval }) ?? true else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let current = generation
+        guard let result = try? await catalog.list(kind: filter.kind, category: filter.category, sort: filter.sort, search: filter.search, page: 1),
+              current == generation, more != .loading, case .loaded(let shown) = state else { return }
+        let fresh = result.apps.map(StoreApp.init)
+        total = result.total
+        lastLoadedAt = .now
+        if page <= 1 {
+            // Only the first page is on screen: it is replaced, in the server's current order.
+            state = fresh.isEmpty ? .empty : .loaded(fresh)
+            more = result.hasMore ? .idle : .exhausted
+        } else {
+            // Later pages are on screen: keep the order the customer scrolled through, and
+            // update the apps that are in it (install states, versions).
+            let byID = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            state = .loaded(shown.map { byID[$0.id] ?? $0 })
         }
     }
 

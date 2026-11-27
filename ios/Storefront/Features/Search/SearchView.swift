@@ -31,8 +31,13 @@ final class SearchModel: ObservableObject {
     }
 }
 
+/// Поиск: the typed query's results, or the whole catalog newest-update-first and newest-listing-first
+/// (redesign spec §4.3).
 struct SearchView: View {
     @Environment(\.catalog) private var catalog
+    @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var session: SessionStore
+    @EnvironmentObject private var router: AppRouter
     @StateObject private var model = SearchModel()
     /// «Обновлено» and «Новое»: the whole catalog in that order, a page at a time.
     @StateObject private var updated = CatalogListModel(sort: .updated)
@@ -41,18 +46,21 @@ struct SearchView: View {
     @StateObject private var results = CatalogListModel()
     @FocusState private var searching: Bool
     @Namespace private var zoom
+    /// Gates the reload on return to the tab: the first appearance is `.task`'s job.
+    @State private var appearedOnce = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    StoreHeader()
-                    searchField
+                VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+                    SearchField(text: $model.query, prompt: "Приложения, игры, издатели", isFocused: $searching)
+                        .padding(.horizontal, AppSpacing.standard)
                     if isSearching {
                         searchResults
                     } else {
                         listingPicker
-                        CatalogAppList(model: list(model.listing), source: "search-\(model.listing.rawValue)") {
+                            .padding(.horizontal, AppSpacing.standard)
+                        CatalogAppList(model: list(model.listing), source: "search-\(model.listing.rawValue)", meta: meta(model.listing)) {
                             reloadLists()
                         }
                         .padding(.horizontal, AppSpacing.standard)
@@ -62,13 +70,19 @@ struct SearchView: View {
                 .padding(.bottom, AppSpacing.generous)
             }
             .scrollDismissesKeyboard(.immediately)
-            .background { BrandBackdrop() }
-            .background(AppPalette.canvas)
-            .navigationBarHiddenCompat()
-            .swipeBackEnabled()
+            .storeScreen("Поиск")
             .refreshable { await reloadAll() }
             .task(id: model.term) { await model.search(catalog, into: results) }
-            .task { await reloadAll() }
+            // The install buttons depend on who is signed in: reload when that changes.
+            .task(id: session.user?.id) { await reloadAll() }
+            .onAppear {
+                if appearedOnce { refreshOnReturn() }
+                appearedOnce = true
+            }
+            .onChangeCompat(of: scenePhase) { phase in
+                // Hidden tabs wait for their own return.
+                if phase == .active, router.selectedTab == .search { refreshOnReturn() }
+            }
             .environment(\.zoomNamespace, zoom)
             .storeDestinations()
         }
@@ -78,64 +92,17 @@ struct SearchView: View {
         model.term != nil
     }
 
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("Игры, приложения, издатели", text: $model.query)
-                .focused($searching)
-                .submitLabel(.search)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("search-field")
-            if !model.query.isEmpty {
-                Button {
-                    model.query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                }
-                .accessibilityLabel("Очистить")
-            }
-        }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 50)
-        .glassCapsule()
-        .padding(.horizontal, AppSpacing.standard)
-    }
-
-    /// «Обновлено» / «Новое» with the real totals from the API.
+    /// «Обновлено» / «Новое»: the system segmented control, hidden while a query is typed.
     private var listingPicker: some View {
-        HStack(spacing: 4) {
+        Picker("Список", selection: $model.listing) {
             ForEach(SearchModel.Listing.allCases) { listing in
-                Button {
-                    withAnimation(.snappy) { model.listing = listing }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(listing.title)
-                            .font(.headline)
-                        if let total = list(listing).total {
-                            Text("\(total)")
-                                .font(.caption.weight(.bold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(model.listing == listing ? AppPalette.accent : AppPalette.ctaFill, in: Capsule())
-                                .foregroundStyle(model.listing == listing ? .white : .secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(model.listing == listing ? .primary : .secondary)
-                    .background {
-                        if model.listing == listing {
-                            Capsule().fill(AppPalette.ctaFill)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(model.listing == listing ? .isSelected : [])
+                Text(listing.title)
+                    .tag(listing)
+                    .accessibilityIdentifier("listing-\(listing.rawValue)")
             }
         }
-        .padding(4)
-        .glassCapsule()
-        .padding(.horizontal, AppSpacing.standard)
+        .pickerStyle(.segmented)
+        .selectionFeedback(trigger: model.listing)
     }
 
     @ViewBuilder
@@ -146,7 +113,7 @@ struct SearchView: View {
                 .padding(.horizontal, AppSpacing.standard)
                 .frame(minHeight: 300, alignment: .top)
         } else if case .empty = results.state {
-            SearchUnavailableView(text: model.query)
+            SearchUnavailableView(text: model.term ?? model.query)
                 .frame(minHeight: 300)
         } else {
             CatalogAppList(model: results, source: "search", retry: retrySearch)
@@ -163,6 +130,11 @@ struct SearchView: View {
         listing == .updated ? updated : newest
     }
 
+    /// The line under each row: the version and when it came out, or when the listing was added.
+    private func meta(_ listing: SearchModel.Listing) -> AppRowMeta {
+        listing == .updated ? .updated : .added
+    }
+
     private func reloadLists() {
         Task { await reloadAll() }
     }
@@ -170,7 +142,20 @@ struct SearchView: View {
     private func reloadAll() async {
         async let first: Void = updated.reload(catalog)
         async let second: Void = newest.reload(catalog)
+        // A query on screen shows install buttons too.
+        if model.term != nil { await results.reload(catalog) }
         _ = await (first, second)
+    }
+
+    /// The tab reappeared or the app came back to the foreground: lists that are stuck or stale
+    /// are refreshed (throttled to once a minute), so nothing stays on a skeleton or an old state.
+    private func refreshOnReturn() {
+        Task {
+            async let first: Void = updated.refreshIfStale(catalog)
+            async let second: Void = newest.refreshIfStale(catalog)
+            if model.term != nil { await results.refreshIfStale(catalog) }
+            _ = await (first, second)
+        }
     }
 }
 
