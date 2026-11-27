@@ -209,8 +209,9 @@ present. `floatingBarBackground()` branches on it inside `if #available(iOS 26, 
 - Hit targets are at least 44×44 pt. A compact capsule is 32 pt tall visually; its button
   label carries `.frame(minHeight: 44)` with `.contentShape(.rect)` around the visual capsule.
 - Dynamic Type: no fixed heights on anything containing text. Fixed widths only via
-  `@ScaledMetric`. At accessibility sizes (`dynamicTypeSize.isAccessibilitySize`) rows stack
-  (§3.2) and line limits are lifted.
+  `@ScaledMetric`. From `extra-extra-extra-large` up (`dynamicTypeSize >= .xxxLarge`,
+  `DynamicTypeSize.stacksRows`) rows stack (§3.2) and their line limits are lifted; at
+  XXXL a 92 pt button next to a 60 pt icon leaves too little text width for two lines.
 - Nothing that matters is truncated: app names up to 2 lines (no limit on the app page and at
   accessibility sizes), subtitles up to 2 lines. `minimumScaleFactor` is not used.
 - Every icon-only control has an `accessibilityLabel`. Section titles have `.isHeader`.
@@ -380,8 +381,9 @@ Layout (default sizes):
   - `.updated` → «Версия 3.4.0 · обновлено 2 дн. назад»; without a date «Версия 3.4.0»;
     without a version «Обновлено 2 дн. назад»; neither → no meta line.
   - `.added` → «Добавлено 5 дн. назад»; no date → no meta line.
-- Accessibility sizes: icon stays 60, the button moves under the text column, left-aligned;
-  no line limits.
+- From XXXL up (`dynamicTypeSize >= .xxxLarge`, `DynamicTypeSize.stacksRows`; earlier than
+  the accessibility sizes, because at XXXL the side-by-side text column is too narrow): icon
+  stays 60, the button moves under the text column, left-aligned; no line limits.
 
 Width check, iPhone 393 pt: 393 − 32 − 60 − 12 − 12 − 92 = 185 pt of text, about 24 characters
 per line at 15 pt, two lines. The longest mock subtitle («Маленькие привычки каждый день», 30)
