@@ -70,9 +70,9 @@ struct InstallButton: View {
         .buttonStyle(CapsuleButtonStyle(
             kind: look.look == .filled ? .filled : .tinted,
             size: size == .large ? .large : .compact,
-            textColor: look.foreground.color,
+            textColor: onSurface && look.look != .filled ? AppPalette.brandDeep : look.foreground.color,
             disabledOpacity: look.foreground == .tertiary ? 1 : 0.45,
-            background: onSurface ? AppPalette.canvas : nil
+            background: onSurface ? Color.white : nil
         ))
         .disabled(!look.isEnabled)
         .allowsHitTesting(!isBusy)

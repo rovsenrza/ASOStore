@@ -10,21 +10,28 @@ enum AppPalette {
     // MARK: Surfaces
 
     /// Every screen background: white, true black in dark mode.
-    static let canvas = Color(.systemBackground)
+    static let canvas = dynamic(light: 0xF2F6FE, dark: 0x060A14)
     /// Cards, banners, info blocks.
-    static let surface = Color(.secondarySystemBackground)
+    static let surface = dynamic(light: 0xFFFFFF, dark: 0x0F1830)
     /// Tinted buttons, chips, the search field, skeletons, the icon placeholder.
-    static let fill = Color(.tertiarySystemFill)
+    static let fill = dynamic(light: 0xE2ECFE, dark: 0x1A2A4C)
     /// Hairlines and the icon border.
     static let separator = Color(.separator)
 
     // MARK: Accent
 
     /// Text and glyphs of actions, selection, links, progress (the `AccentColor` asset).
-    static let accent = Color.accentColor
+    static let accent = dynamic(light: 0x0A5CF0, dark: 0x4FB8FF)
     /// Background of filled buttons and selected chips. Separate from `accent` because white
     /// text on the dark-mode accent (#4F8DFF) is only 3.3:1; #2A66E8 gives 5.0:1.
-    static let accentFill = dynamic(light: 0x0A47E6, dark: 0x2A66E8)
+    static let accentFill = dynamic(light: 0x0A5CF0, dark: 0x1E6BF5)
+    /// The logo's two blues: deep at the top, sky at the bottom.
+    static let brandDeep = Color(red: 0x00 / 255, green: 0x5A / 255, blue: 0xF0 / 255)
+    static let brandSky = Color(red: 0x36 / 255, green: 0xB4 / 255, blue: 0xF6 / 255)
+    /// The logo's gradient, deep blue to sky: the featured cards and every filled button.
+    static var brandGradient: LinearGradient {
+        LinearGradient(colors: [brandDeep, brandSky], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
     /// Text on `accentFill`.
     static let onAccent = Color.white
 

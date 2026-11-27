@@ -31,7 +31,7 @@ struct FeaturedCarousel: View {
 /// when the listing has one, its first screenshot running off the card's bottom edge. Never a
 /// placeholder picture, never an oversized symbol.
 struct FeaturedCard: View {
-    static let minHeight = 208.0
+    static let minHeight = 260.0
     static let screenshotWidth = 116.0
 
     let app: StoreApp
@@ -73,8 +73,19 @@ struct FeaturedCard: View {
                 // The button's touch target is 44 pt around its 32 pt capsule.
                 .padding(.bottom, AppSpacing.standard - 6)
         }
-        .background(AppPalette.surface, in: AppRadius.shape(AppRadius.card))
+        .background {
+            // The logo's language: its deep-to-sky gradient and two soft white pills.
+            ZStack {
+                AppPalette.brandGradient
+                Capsule().fill(.white.opacity(0.12)).frame(width: 220, height: 64)
+                    .rotationEffect(.degrees(-60)).offset(x: 120, y: -40)
+                Capsule().fill(.white.opacity(0.08)).frame(width: 260, height: 64)
+                    .rotationEffect(.degrees(60)).offset(x: 150, y: 70)
+            }
+            .accessibilityHidden(true)
+        }
         .clipShape(AppRadius.shape(AppRadius.card))
+        .shadow(color: AppPalette.brandDeep.opacity(0.25), radius: 18, y: 10)
     }
 
     private var subtitle: String {
@@ -85,21 +96,24 @@ struct FeaturedCard: View {
         VStack(alignment: .leading, spacing: AppSpacing.cozy) {
             Text(eyebrow)
                 .overlineStyle()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.8))
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 .fixedSize(horizontal: false, vertical: true)
 
             AppIconView(app: app, size: IconSize.hero)
+                .padding(4)
+                .background(.white.opacity(0.25), in: AppRadius.shape(AppRadius.icon(IconSize.hero) + 4))
+                .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
                 .zoomSource(route, in: zoom)
 
             VStack(alignment: .leading, spacing: AppSpacing.tight) {
                 Text(app.name)
                     .font(.cardTitle)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(.white)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 Text(subtitle)
-                    .font(.rowSubtitle)
-                    .foregroundStyle(.secondary)
+                    .font(.rowSubtitle.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.85))
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
             }
             .multilineTextAlignment(.leading)

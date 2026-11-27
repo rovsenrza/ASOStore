@@ -27,7 +27,21 @@ struct StorefrontApp: App {
     private let cloneService: any CloneService
     private let handoff = PortalHandoff()
 
+    /// Screen titles in the logo's rounded heavy type.
+    private static func styleNavigationTitles() {
+        func rounded(_ style: UIFont.TextStyle, _ weight: UIFont.Weight) -> UIFont {
+            let base = UIFont.preferredFont(forTextStyle: style)
+            let font = UIFont.systemFont(ofSize: base.pointSize, weight: weight)
+            let descriptor = font.fontDescriptor.withDesign(.rounded) ?? font.fontDescriptor
+            return UIFontMetrics(forTextStyle: style).scaledFont(for: UIFont(descriptor: descriptor, size: base.pointSize))
+        }
+        let appearance = UINavigationBar.appearance()
+        appearance.largeTitleTextAttributes = [.font: rounded(.largeTitle, .black)]
+        appearance.titleTextAttributes = [.font: rounded(.headline, .heavy)]
+    }
+
     init() {
+        Self.styleNavigationTitles()
         #if DEBUG
         // UI tests start from an empty offline cache.
         if ProcessInfo.processInfo.arguments.contains("-resetCache") {

@@ -30,6 +30,11 @@ struct AppRowsSection: View {
                                 }
                             }
                         }
+                        .padding(.horizontal, AppSpacing.cozy)
+                        .padding(.vertical, AppSpacing.compact)
+                        // Each column is a soft white card on the blue-tinted canvas, like the logo's pills.
+                        .background(AppPalette.surface, in: AppRadius.shape(AppRadius.card))
+                        .shadow(color: AppPalette.brandDeep.opacity(0.06), radius: 10, y: 4)
                         // The next column's icons peek in.
                         .horizontalContainerWidth(margin: AppSpacing.standard) { width in columns.count > 1 ? width - 24 : width }
                     }

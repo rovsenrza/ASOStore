@@ -42,7 +42,7 @@ private struct CapsuleButtonBody: View {
                     .padding(.horizontal, AppSpacing.standard)
                     .frame(minWidth: compactMinWidth, minHeight: compactHeight)
                     .foregroundStyle(foreground)
-                    .background(background, in: Capsule())
+                    .background(Capsule().fill(backgroundStyle))
                     // The visual capsule stays 32 pt tall; the touch target is 44 pt.
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -51,7 +51,7 @@ private struct CapsuleButtonBody: View {
                     .font(.buttonLarge)
                     .frame(maxWidth: .infinity, minHeight: 50)
                     .foregroundStyle(foreground)
-                    .background(background, in: Capsule())
+                    .background(Capsule().fill(backgroundStyle))
                     .contentShape(Capsule())
             }
         }
@@ -60,9 +60,10 @@ private struct CapsuleButtonBody: View {
         .animation(Motion.press, value: configuration.isPressed)
     }
 
-    private var background: Color {
-        if style.kind == .filled { return AppPalette.accentFill }
-        return style.background ?? AppPalette.fill
+    /// Filled buttons wear the logo's gradient; the rest a flat tint.
+    private var backgroundStyle: AnyShapeStyle {
+        if style.kind == .filled { return AnyShapeStyle(AppPalette.brandGradient) }
+        return AnyShapeStyle(style.background ?? AppPalette.fill)
     }
 
     private var foreground: Color {
