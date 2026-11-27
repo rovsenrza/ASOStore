@@ -117,28 +117,30 @@ struct AppRowLayout<Icon: View, Trailing: View>: View {
         .accessibilityLabel(accessibilityText)
     }
 
+    /// Three lines at most (name, subtitle or status, meta), one line each, cut with «…»: every row
+    /// in a list is the same height. The second line is kept even when empty.
     private var textColumn: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.tight) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.rowTitle)
                 .foregroundStyle(.primary)
-                .lineLimit(stacked ? nil : 2)
+                .lineLimit(stacked ? nil : 1)
             if let status {
                 Text(status.text)
                     .font(.rowSubtitle)
                     .foregroundStyle(status.color)
-                    .lineLimit(stacked ? nil : 2)
-            } else if let subtitle, !subtitle.isEmpty {
-                Text(subtitle)
+                    .lineLimit(stacked ? nil : 1)
+            } else {
+                Text(subtitle.flatMap { $0.isEmpty ? nil : $0 } ?? " ")
                     .font(.rowSubtitle)
                     .foregroundStyle(.secondary)
-                    .lineLimit(stacked ? nil : 2)
+                    .lineLimit(stacked ? nil : 1)
             }
             if let meta, !meta.isEmpty {
                 Text(meta)
                     .font(.meta)
                     .foregroundStyle(.secondary)
-                    .lineLimit(stacked ? nil : 2)
+                    .lineLimit(stacked ? nil : 1)
             }
         }
         .multilineTextAlignment(.leading)

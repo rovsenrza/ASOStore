@@ -135,7 +135,7 @@ struct FeedSectionView: View {
         switch section.kind {
         case "featured":
             if !apps.isEmpty {
-                FeaturedCarousel(title: section.title, apps: apps)
+                HeroCarousel(apps: apps)
             }
         case "carousel":
             if !apps.isEmpty {

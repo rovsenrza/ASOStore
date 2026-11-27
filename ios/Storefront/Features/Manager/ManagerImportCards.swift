@@ -9,35 +9,40 @@ struct ManagerImportCards: View {
     @State private var showsLinkSheet = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.cozy) {
-            VStack(spacing: 0) {
-                ImportEntryRow(
-                    symbol: "folder",
-                    title: "Файл с iPhone",
-                    description: "Из Файлов или через «Поделиться»",
-                    hint: "Откроет Файлы для выбора IPA."
-                ) {
-                    showsFilePicker = true
-                }
-                RowSeparator(iconSize: 28)
-                    .padding(.leading, AppSpacing.standard)
-                ImportEntryRow(
-                    symbol: "link",
-                    title: "По ссылке",
-                    description: "Прямая ссылка, Dropbox или Google Диск",
-                    hint: "Откроет поле для ссылки."
-                ) {
-                    showsLinkSheet = true
-                }
+        VStack(spacing: AppSpacing.standard) {
+            Button {
+                showsFilePicker = true
+            } label: {
+                ManagerImportCard(
+                    symbols: ["iphone", "folder.fill", "square.and.arrow.up"],
+                    highlightedSymbol: 1,
+                    title: "Импортировать IPA с устройства",
+                    description: "Выберите IPA в Файлах или откройте его в Ru App Store из другого приложения через «Поделиться»."
+                )
             }
-            .background(AppPalette.surface, in: AppRadius.shape(AppRadius.card))
-            .padding(.horizontal, AppSpacing.standard)
+            .buttonStyle(PressableStyle(scale: 0.98))
+            .accessibilityHint("Откроет Файлы для выбора IPA.")
 
-            Text("Импортируя файл, вы подтверждаете, что вправе его устанавливать. Импорт видите только вы.")
-                .font(.meta)
+            Button {
+                showsLinkSheet = true
+            } label: {
+                ManagerImportCard(
+                    symbols: ["link", "cloud.fill", "externaldrive.fill.badge.icloud", "arrow.down.doc.fill"],
+                    highlightedSymbol: 1,
+                    title: "Импортировать IPA по ссылке",
+                    description: "Вставьте прямую ссылку на IPA или ссылку Dropbox / Google Диска — сервер скачает файл сам."
+                )
+            }
+            .buttonStyle(PressableStyle(scale: 0.98))
+            .accessibilityHint("Откроет поле для ссылки.")
+
+            Text("Импортируя файл, вы подтверждаете, что имеете право устанавливать это приложение. Импорт виден только вам.")
+                .font(.footnote)
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, AppSpacing.standard)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, AppSpacing.compact)
         }
+        .padding(.horizontal, AppSpacing.standard)
         .fileImporter(isPresented: $showsFilePicker, allowedContentTypes: [.ipa], allowsMultipleSelection: false) { result in
             if case .success(let urls) = result, let url = urls.first {
                 imports.importFile(at: url)

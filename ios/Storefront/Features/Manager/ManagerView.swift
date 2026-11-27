@@ -20,8 +20,12 @@ struct ManagerView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: AppSpacing.generous) {
-                    library
                     if offersImports {
+                        ManagerImportCards()
+                            .padding(.top, AppSpacing.compact)
+                    }
+                    library
+                    if offersImports, !(imports.uploads.isEmpty && imports.visibleImports.isEmpty) {
                         importSection
                     }
                 }
@@ -111,14 +115,9 @@ struct ManagerView: View {
 
     private var importSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.cozy) {
-            SectionHeader("Импорт IPA")
+            SectionHeader("Мои импорты")
                 .padding(.horizontal, AppSpacing.standard)
-            VStack(alignment: .leading, spacing: AppSpacing.section) {
-                if !(imports.uploads.isEmpty && imports.visibleImports.isEmpty) {
-                    ManagerImportsSection()
-                }
-                ManagerImportCards()
-            }
+            ManagerImportsSection()
         }
     }
 
