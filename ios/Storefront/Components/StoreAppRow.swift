@@ -19,13 +19,13 @@ enum AppRowMeta: Hashable {
         case .updated:
             let date = app.updatedAt.map { RelativeDate.short($0, now: now) }
             switch (app.version.isEmpty, date) {
-            case (false, let date?): return "Версия \(app.version) · обновлено \(date)"
+            case (false, let date?): return "Версия \(app.version) · обновлено\u{00A0}\(date)"
             case (false, nil): return "Версия \(app.version)"
-            case (true, let date?): return "Обновлено \(date)"
+            case (true, let date?): return "Обновлено\u{00A0}\(date)"
             case (true, nil): return nil
             }
         case .added:
-            return app.addedAt.map { "Добавлено \(RelativeDate.short($0, now: now))" }
+            return app.addedAt.map { "Добавлено\u{00A0}\(RelativeDate.short($0, now: now))" }
         }
     }
 }

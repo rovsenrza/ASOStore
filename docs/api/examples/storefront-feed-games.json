@@ -29,6 +29,7 @@
               "build_number": "21",
               "min_ios_version": "17.0",
               "released_at": "2026-09-21T21:42:26Z",
+              "published_at": "2026-09-21T21:42:26Z",
               "size_bytes": null
             },
             "install_state": {
@@ -36,7 +37,8 @@
               "reason": null,
               "progress": null,
               "installation_id": null
-            }
+            },
+            "added_at": "2026-08-31T21:42:26Z"
           },
           {
             "id": "01m3d8a1qq7gjrg0nfs7b73xkc",
@@ -61,6 +63,7 @@
               "build_number": "112",
               "min_ios_version": "17.0",
               "released_at": "2026-09-19T21:42:26Z",
+              "published_at": "2026-09-19T21:42:26Z",
               "size_bytes": null
             },
             "install_state": {
@@ -68,7 +71,8 @@
               "reason": null,
               "progress": null,
               "installation_id": null
-            }
+            },
+            "added_at": "2026-08-26T21:42:26Z"
           }
         ]
       },
@@ -100,6 +104,7 @@
               "build_number": "21",
               "min_ios_version": "17.0",
               "released_at": "2026-09-21T21:42:26Z",
+              "published_at": "2026-09-21T21:42:26Z",
               "size_bytes": null
             },
             "install_state": {
@@ -107,7 +112,8 @@
               "reason": null,
               "progress": null,
               "installation_id": null
-            }
+            },
+            "added_at": "2026-08-31T21:42:26Z"
           },
           {
             "id": "01m3d8a1qq7gjrg0nfs7b73xkc",
@@ -132,6 +138,7 @@
               "build_number": "112",
               "min_ios_version": "17.0",
               "released_at": "2026-09-19T21:42:26Z",
+              "published_at": "2026-09-19T21:42:26Z",
               "size_bytes": null
             },
             "install_state": {
@@ -139,7 +146,8 @@
               "reason": null,
               "progress": null,
               "installation_id": null
-            }
+            },
+            "added_at": "2026-08-26T21:42:26Z"
           },
           {
             "id": "01m3d8a1qt1qvxqwhkzxqvv40m",
@@ -164,6 +172,7 @@
               "build_number": "30",
               "min_ios_version": "17.0",
               "released_at": "2026-09-16T21:42:26Z",
+              "published_at": "2026-09-16T21:42:26Z",
               "size_bytes": null
             },
             "install_state": {
@@ -171,7 +180,8 @@
               "reason": null,
               "progress": null,
               "installation_id": null
-            }
+            },
+            "added_at": "2026-08-05T21:42:26Z"
           },
           {
             "id": "01m3d8a1qwm9jzh3dzw3tens77",
@@ -196,6 +206,7 @@
               "build_number": "14",
               "min_ios_version": "17.0",
               "released_at": "2026-09-10T21:42:26Z",
+              "published_at": "2026-09-10T21:42:26Z",
               "size_bytes": null
             },
             "install_state": {
@@ -203,7 +214,8 @@
               "reason": null,
               "progress": null,
               "installation_id": null
-            }
+            },
+            "added_at": "2026-08-02T21:42:26Z"
           }
         ]
       },
@@ -235,6 +247,7 @@
               "build_number": "14",
               "min_ios_version": "17.0",
               "released_at": "2026-09-10T21:42:26Z",
+              "published_at": "2026-09-10T21:42:26Z",
               "size_bytes": null
             },
             "install_state": {
@@ -242,7 +255,8 @@
               "reason": null,
               "progress": null,
               "installation_id": null
-            }
+            },
+            "added_at": "2026-08-02T21:42:26Z"
           },
           {
             "id": "01m3d8a1qt1qvxqwhkzxqvv40m",
@@ -267,6 +281,7 @@
               "build_number": "30",
               "min_ios_version": "17.0",
               "released_at": "2026-09-16T21:42:26Z",
+              "published_at": "2026-09-16T21:42:26Z",
               "size_bytes": null
             },
             "install_state": {
@@ -274,7 +289,8 @@
               "reason": null,
               "progress": null,
               "installation_id": null
-            }
+            },
+            "added_at": "2026-08-05T21:42:26Z"
           },
           {
             "id": "01m3d8a1qq7gjrg0nfs7b73xkc",
@@ -299,6 +315,7 @@
               "build_number": "112",
               "min_ios_version": "17.0",
               "released_at": "2026-09-19T21:42:26Z",
+              "published_at": "2026-09-19T21:42:26Z",
               "size_bytes": null
             },
             "install_state": {
@@ -306,7 +323,8 @@
               "reason": null,
               "progress": null,
               "installation_id": null
-            }
+            },
+            "added_at": "2026-08-26T21:42:26Z"
           },
           {
             "id": "01m3d8a1qmx2vkd6djd7phtgkq",
@@ -331,6 +349,7 @@
               "build_number": "21",
               "min_ios_version": "17.0",
               "released_at": "2026-09-21T21:42:26Z",
+              "published_at": "2026-09-21T21:42:26Z",
               "size_bytes": null
             },
             "install_state": {
@@ -338,7 +357,8 @@
               "reason": null,
               "progress": null,
               "installation_id": null
-            }
+            },
+            "added_at": "2026-08-31T21:42:26Z"
           }
         ]
       },

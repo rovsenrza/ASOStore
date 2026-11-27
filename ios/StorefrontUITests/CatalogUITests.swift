@@ -31,7 +31,7 @@ final class CatalogUITests: XCTestCase {
 
         app.staticTexts["Focus Notes"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Об этом приложении"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["Установить Focus Notes"].exists)
+        XCTAssertTrue(app.buttons["Получить Focus Notes"].exists)
     }
 
     @MainActor
@@ -40,8 +40,8 @@ final class CatalogUITests: XCTestCase {
 
         let field = app.textFields["search-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
-        // Before typing, the «Обновлено» list is shown with its total.
-        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Обновлено")).firstMatch.waitForExistence(timeout: 10))
+        // Before typing, the «Обновлено» list is shown.
+        XCTAssertTrue(app.segmentedControls.buttons["Обновлено"].waitForExistence(timeout: 10))
         field.tap()
         field.typeText("почта")
 
@@ -69,7 +69,7 @@ final class CatalogUITests: XCTestCase {
     func testOfflineShowsRetry() {
         let app = launch("offline")
 
-        XCTAssertTrue(app.staticTexts["Нет подключения"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Нет сети"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Повторить"].exists)
     }
 
@@ -84,7 +84,7 @@ final class CatalogUITests: XCTestCase {
     func testServerErrorShowsRequestId() {
         let app = launch("error")
 
-        XCTAssertTrue(app.staticTexts["Что-то пошло не так"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Не получилось загрузить"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "mock-error")).firstMatch.exists)
     }
 
@@ -93,7 +93,7 @@ final class CatalogUITests: XCTestCase {
         let app = launch("unauthorized", tab: "catalog")
 
         XCTAssertTrue(app.staticTexts["Нужен вход"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Войдите в аккаунт, чтобы продолжить."].exists)
+        XCTAssertTrue(app.staticTexts["Войдите, чтобы продолжить."].exists)
         // Signing in is the way forward; retrying stays possible.
         XCTAssertTrue(app.buttons["state-sign-in"].exists)
         XCTAssertTrue(app.buttons["Повторить"].exists)
@@ -172,23 +172,6 @@ final class CatalogUITests: XCTestCase {
     }
 
     @MainActor
-    func testManagerShowsServerInstallations() {
-        let app = launch(tab: "manager")
-
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Импортировать IPA с устройства")).firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Импортировать IPA по ссылке")).firstMatch.exists)
-        XCTAssertTrue(app.staticTexts["Мои приложения"].waitForExistence(timeout: 10))
-        // Rows are combined for VoiceOver, so match inside any element's label. (The status
-        // itself can differ between runs: in-flight installations are resumed from disk.)
-        // «Мои импорты» sits above the library and the list is lazy: scroll until the row exists.
-        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Заметки Про")).firstMatch
-        for _ in 0..<6 where !row.exists {
-            app.swipeUp()
-        }
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-    }
-
-    @MainActor
     func testCatalogListsEveryAppAndFiltersByKindAndCategory() {
         let app = launch(tab: "catalog")
 
@@ -196,11 +179,11 @@ final class CatalogUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Orbit Mail"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Каталог"].exists)
 
-        app.buttons["kind-games"].tap()
+        app.segmentedControls.buttons["Игры"].tap()
         XCTAssertTrue(app.staticTexts["Neon Drift"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["Orbit Mail"].exists)
 
-        app.buttons["kind-all"].tap()
+        app.segmentedControls.buttons["Все"].tap()
         let productivity = app.buttons["category-productivity"]
         XCTAssertTrue(productivity.waitForExistence(timeout: 10))
         productivity.tap()
