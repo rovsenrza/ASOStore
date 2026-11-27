@@ -37,17 +37,6 @@ enum AppPalette {
     /// Expiry banner icon.
     static let warning = dynamic(light: 0xB25000, dark: 0xFF9F0A)
 
-    // MARK: Deprecated aliases (removed in package 6)
-
-    /// Deprecated: use `surface`.
-    static let elevated = surface
-    /// Deprecated: use `surface`.
-    static let card = surface
-    /// Deprecated: use `fill`.
-    static let ctaFill = fill
-    /// Deprecated: use `positive`.
-    static let success = positive
-
     /// The provider runs whenever SwiftUI resolves the colour, on any thread: the closure and its
     /// helpers must not be main-actor isolated (the target's default isolation would make them so).
     private nonisolated static func dynamic(light: UInt32, dark: UInt32) -> Color {

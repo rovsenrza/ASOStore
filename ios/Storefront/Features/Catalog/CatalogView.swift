@@ -66,7 +66,7 @@ struct CatalogView: View {
     private var count: some View {
         Group {
             if let total = model.total {
-                Text(Self.count(total))
+                Text(Plural.apps(total))
                     .numericTransition(Double(total))
             } else {
                 Text(" ")
@@ -107,11 +107,6 @@ struct CatalogView: View {
         case .new: .added
         case .featured, .name: .none
         }
-    }
-
-    /// «223 приложения»: Russian plural forms. Forwards to `Plural.apps`; package 6 removes it.
-    static func count(_ total: Int) -> String {
-        Plural.apps(total)
     }
 }
 
@@ -292,7 +287,7 @@ struct CatalogAppList: View {
             .padding(.vertical, AppSpacing.standard)
         case .exhausted:
             if let total = model.total, total > 8 {
-                Text("Это все: \(CatalogView.count(total))")
+                Text("Это все: \(Plural.apps(total))")
                     .font(.meta)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)

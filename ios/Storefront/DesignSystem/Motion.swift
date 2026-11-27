@@ -33,10 +33,3 @@ struct RowPressStyle: ButtonStyle {
             .animation(Motion.press, value: configuration.isPressed)
     }
 }
-
-extension View {
-    /// Deprecated no-op: rows no longer animate while scrolling (spec §2.7). Package 6 removes it.
-    func scrollReveal() -> some View {
-        self
-    }
-}

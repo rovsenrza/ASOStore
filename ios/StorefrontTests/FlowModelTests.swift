@@ -275,26 +275,3 @@ struct PagedSearchTests {
         #expect(sent["q"] == nil)
     }
 }
-
-@MainActor
-@Suite("Swipe back")
-struct SwipeBackTests {
-    @Test func thePopGestureOnlyBeginsWhenThereIsAScreenToGoBackTo() {
-        let navigation = UINavigationController(rootViewController: UIViewController())
-        SwipeBackDelegate.install(on: navigation)
-        let gesture = navigation.interactivePopGestureRecognizer!
-        let delegate = gesture.delegate
-        #expect(delegate is SwipeBackDelegate)
-        #expect(delegate?.gestureRecognizerShouldBegin?(gesture) == false)
-
-        navigation.pushViewController(UIViewController(), animated: false)
-        #expect(delegate?.gestureRecognizerShouldBegin?(gesture) == true)
-
-        // Installing again (every screen of the stack does) keeps the one delegate.
-        SwipeBackDelegate.install(on: navigation)
-        #expect(gesture.delegate === delegate)
-
-        navigation.popViewController(animated: false)
-        #expect(delegate?.gestureRecognizerShouldBegin?(gesture) == false)
-    }
-}

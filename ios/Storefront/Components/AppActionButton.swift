@@ -12,13 +12,6 @@ struct AppActionButton: View {
         case compact
         /// Full width on the app page; preparation shows its steps.
         case large
-
-        /// Deprecated: use `.compact`. Removed in package 6.
-        static var standard: Style { .compact }
-        /// Deprecated: use `.compact`. Removed in package 6.
-        static var overImage: Style { .compact }
-        /// Deprecated: use `.large`. Removed in package 6.
-        static var prominent: Style { .large }
     }
 
     let app: StoreApp

@@ -34,16 +34,6 @@ extension View {
         }
     }
 
-    /// Hides the navigation bar (`toolbarVisibility` is iOS 18).
-    @ViewBuilder
-    func navigationBarHiddenCompat() -> some View {
-        if #available(iOS 18, *) {
-            toolbarVisibility(.hidden, for: .navigationBar)
-        } else {
-            toolbar(.hidden, for: .navigationBar)
-        }
-    }
-
     /// Horizontal inset of a scroll view's content. Before iOS 17 a safe-area inset does the same:
     /// the content starts inset but still scrolls out to the screen edge.
     @ViewBuilder
@@ -65,11 +55,6 @@ extension View {
         } else {
             frame(width: width(UIScreen.main.bounds.width - 2 * margin))
         }
-    }
-
-    /// Deprecated no-op: shelves no longer shrink items off centre (spec §2.7). Package 6 removes it.
-    func scrollShrink(_ scale: CGFloat, opacity: Double = 1) -> some View {
-        self
     }
 
     /// Zoom from a source element (iOS 18); a plain transition earlier.

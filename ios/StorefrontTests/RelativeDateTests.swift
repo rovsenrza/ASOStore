@@ -41,7 +41,6 @@ struct RelativeDateTests {
     ])
     func appCountPlurals(count: Int, expected: String) {
         #expect(Plural.apps(count) == expected)
-        #expect(CatalogView.count(count) == expected)
     }
 
     // MARK: Row meta lines
