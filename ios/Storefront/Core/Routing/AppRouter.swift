@@ -4,8 +4,15 @@ import Combine
 /// App-wide navigation state: the selected tab, the header sheets and deep-link outcomes.
 final class AppRouter: ObservableObject {
     @Published var selectedTab: StorefrontTab
-    /// Account or notifications, opened from the header capsule.
-    @Published var sheet: StoreSheet?
+    /// The account sheet, opened from the toolbar button. The retired notifications sheet is
+    /// redirected to the «Мои» tab, where ready builds are listed (spec §4.7).
+    @Published var sheet: StoreSheet? {
+        didSet {
+            guard sheet == .notifications else { return }
+            selectedTab = .manager
+            sheet = nil
+        }
+    }
     /// Shown as an alert when a deep link cannot be completed.
     @Published var alertMessage: String?
     /// An app page a link asked for; Каталог opens it and clears this.
@@ -25,7 +32,12 @@ final class AppRouter: ObservableObject {
             if let requestedTab = StorefrontTab(rawValue: requested) {
                 tab = requestedTab
             } else {
-                sheet = StoreSheet(rawValue: requested)
+                let requestedSheet = StoreSheet(rawValue: requested)
+                if requestedSheet == .notifications {
+                    tab = .manager
+                } else {
+                    sheet = requestedSheet
+                }
             }
         }
         #endif

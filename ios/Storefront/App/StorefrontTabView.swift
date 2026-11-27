@@ -3,6 +3,7 @@ import SwiftUI
 struct StorefrontTabView: View {
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var installations: InstallationCoordinator
     @State private var showsExpiredAlert = false
     @State private var showsUpdateSheet = false
     /// Offer the update sheet at most once per launch, even as `session.user` refreshes repeatedly.
@@ -14,7 +15,8 @@ struct StorefrontTabView: View {
             .sheet(item: $router.sheet) { sheet in
                 switch sheet {
                 case .account: AccountSheet()
-                case .notifications: NotificationsSheet()
+                // Never presented: the router turns it into a switch to «Мои» (spec §4.7).
+                case .notifications: EmptyView()
                 }
             }
             .sheet(isPresented: $showsUpdateSheet) {
@@ -48,11 +50,16 @@ struct StorefrontTabView: View {
 }
 
 extension StorefrontTabView {
+    /// Builds ready to install and not yet seen: the badge on «Мои», where the customer acts on them.
+    private var readyCount: Int {
+        installations.pendingNotifications.count
+    }
+
     @ViewBuilder
     private var tabs: some View {
         if #available(iOS 18, *) {
             TabView(selection: $router.selectedTab) {
-                Tab("Главная", systemImage: "sparkles.rectangle.stack.fill", value: .home) {
+                Tab("Главная", systemImage: "house.fill", value: .home) {
                     FeedScreen()
                 }
 
@@ -60,9 +67,10 @@ extension StorefrontTabView {
                     CatalogView()
                 }
 
-                Tab("Менеджер", systemImage: "arrow.down.app.fill", value: .manager) {
+                Tab("Мои", systemImage: "arrow.down.app.fill", value: .manager) {
                     ManagerView()
                 }
+                .badge(readyCount)
 
                 Tab("Поиск", systemImage: "magnifyingglass", value: .search, role: .search) {
                     SearchView()
@@ -72,13 +80,14 @@ extension StorefrontTabView {
             // iOS 16–17: the same four tabs without the iOS 18 Tab API.
             TabView(selection: $router.selectedTab) {
                 FeedScreen()
-                    .tabItem { Label("Главная", systemImage: "sparkles.rectangle.stack.fill") }
+                    .tabItem { Label("Главная", systemImage: "house.fill") }
                     .tag(StorefrontTab.home)
                 CatalogView()
                     .tabItem { Label("Каталог", systemImage: "square.grid.2x2.fill") }
                     .tag(StorefrontTab.catalog)
                 ManagerView()
-                    .tabItem { Label("Менеджер", systemImage: "arrow.down.app.fill") }
+                    .tabItem { Label("Мои", systemImage: "arrow.down.app.fill") }
+                    .badge(readyCount)
                     .tag(StorefrontTab.manager)
                 SearchView()
                     .tabItem { Label("Поиск", systemImage: "magnifyingglass") }
