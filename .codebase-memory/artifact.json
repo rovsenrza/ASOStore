@@ -1,12 +1,12 @@
 {
     "schema_version": 2,
-    "commit": "4628ed97f67803d37c8ef4552536f3d6a1344c1e",
-    "indexed_at": "2026-11-27T02:16:33Z",
+    "commit": "07ba8ed3ceca33998eb66b821d8818741d1a5231",
+    "indexed_at": "2026-11-27T04:35:47Z",
     "project": "Users-User-Developer-ru-app-store",
-    "nodes": 14010,
-    "edges": 54204,
-    "original_size": 52690944,
-    "compressed_size": 9768492,
-    "compression_level": 3,
+    "nodes": 14113,
+    "edges": 54733,
+    "original_size": 36831232,
+    "compressed_size": 7180994,
+    "compression_level": 9,
     "reconcile_basis": "git-clean-head"
 }
