@@ -85,7 +85,7 @@ beforeEach(function () {
         'runner_id' => Runner::create(['key_id' => 'rk_clone', 'name' => 'mac-1', 'secret_encrypted' => 'secret'])->id, 'last_seen_at' => now(),
     ]);
     $this->runner = Runner::query()->where('key_id', 'rk_clone')->firstOrFail();
-    $this->runner->forceFill(['identities' => [['sha1' => $this->cert->sha1_fingerprint]]])->save();
+    $this->runner->forceFill(['identities' => [['sha1' => $this->cert->sha1_fingerprint]], 'version' => SigningService::MIN_RUNNER_VERSION_FOR_CLONES])->save();
 
     // Prepares the build (profiles from the scripted Apple) and leases it, as the runner would.
     $this->leaseOf = function (SignedBuild $build): array {
@@ -455,12 +455,63 @@ it('verifies a clone build signed under the clone\'s IDs', function () {
 
     $ipa = IpaBuilder::app('com.ruappstore.vk.c2')
         ->withAppFile('embedded.mobileprovision', base64_decode($main->content_encrypted))
-        ->executable(IpaBuilder::machO(entitlements: ['application-identifier' => "{$team}.com.ruappstore.vk.c2"]))
+        ->executable(IpaBuilder::machO(entitlements: ['application-identifier' => "{$team}.com.ruappstore.vk.c2", 'keychain-access-groups' => ["{$team}.com.ruappstore.vk.c2"]]))
         ->withExtension('Share', 'com.ruappstore.vk.c2.share', profile: base64_decode($share->content_encrypted))
         ->withExtension('Widget', 'com.ruappstore.vk.c2.widget', profile: base64_decode($widget->content_encrypted))
         ->build();
 
     expect(verifyCloneBuild($build, $ipa))->toBe('DELIVERABLE');
+});
+
+it('rejects a clone build that shares the team keychain or was signed by a runner from before clones', function () {
+    $team = $this->team->apple_team_id;
+    $main = fn () => SigningProfile::query()->where('device_id', $this->device->id)->where('bundle_identifier', 'com.ruappstore.vk.c2')->firstOrFail();
+    $profile = fn (string $bundle) => base64_decode(SigningProfile::query()->where('device_id', $this->device->id)->where('bundle_identifier', $bundle)->firstOrFail()->content_encrypted);
+    $ipa = fn (array $groups) => IpaBuilder::app('com.ruappstore.vk.c2')
+        ->withAppFile('embedded.mobileprovision', base64_decode($main()->content_encrypted))
+        ->executable(IpaBuilder::machO(entitlements: ['application-identifier' => "{$team}.com.ruappstore.vk.c2"] + ($groups === [] ? [] : ['keychain-access-groups' => $groups])))
+        ->withExtension('Share', 'com.ruappstore.vk.c2.share', profile: $profile('com.ruappstore.vk.c2.share'))
+        ->withExtension('Widget', 'com.ruappstore.vk.c2.widget', profile: $profile('com.ruappstore.vk.c2.widget'))
+        ->build();
+    $fresh = function (): SignedBuild {
+        SignedBuild::query()->whereNotNull('app_clone_id')->update(['rebrand_name' => 'stale']);
+        $lease = ($this->leaseOf)(app(SigningService::class)->requestBuild($this->artifact, $this->device, clone: $this->clone));
+
+        return SignedBuild::query()->where('public_id', $lease['signed_build_id'])->firstOrFail();
+    };
+
+    // The profile's shared group, as an old runner (which ignores keychain_group) would sign it.
+    expect(verifyCloneBuild($fresh(), $ipa(["{$team}.*"])))->toBe('KEYCHAIN_GROUP_MISMATCH')
+        ->and(verifyCloneBuild($fresh(), $ipa(["{$team}.com.ruappstore.vk.c2", "{$team}.*"])))->toBe('KEYCHAIN_GROUP_MISMATCH')
+        ->and(verifyCloneBuild($fresh(), $ipa([])))->toBe('KEYCHAIN_GROUP_MISMATCH')
+        // The right group, but the runner did not say it narrowed it.
+        ->and(verifyCloneBuild($fresh(), $ipa(["{$team}.com.ruappstore.vk.c2"]), []))->toBe('KEYCHAIN_GROUP_MISMATCH');
+});
+
+it('leaves clone jobs to runners that sign clones', function () {
+    config(['storefront.signing.shared_builds' => false]);
+    $signing = app(SigningService::class);
+    $cloneBuild = $signing->requestBuild($this->artifact, $this->device, clone: $this->clone);
+    expect($signing->prepare($cloneBuild))->toBe('QUEUED_FOR_RUNNER');
+    $original = $signing->requestBuild($this->artifact, $this->device);
+    expect($signing->prepare($original))->toBe('QUEUED_FOR_RUNNER');
+
+    foreach ([null, '', '2.4.0', '2.4.9'] as $old) {
+        expect(SigningService::runnerSignsClones(new Runner(['version' => $old])))->toBeFalse();
+    }
+    expect(SigningService::runnerSignsClones(new Runner(['version' => '2.5.0'])))->toBeTrue()
+        ->and(SigningService::runnerSignsClones(new Runner(['version' => '2.10.1'])))->toBeTrue();
+
+    // An old runner skips the clone (first in line) and takes the original; the clone stays queued.
+    $this->runner->forceFill(['version' => '2.4.0'])->save();
+    $lease = $signing->lease($this->runner->fresh());
+    expect($lease['signed_build_id'])->toBe($original->public_id)
+        ->and($signing->lease($this->runner->fresh()))->toBeNull()
+        ->and($cloneBuild->fresh()->status)->toBe(SignedBuildStatus::SigningPending);
+
+    // A current runner then takes it.
+    $this->runner->forceFill(['version' => SigningService::MIN_RUNNER_VERSION_FOR_CLONES])->save();
+    expect($signing->lease($this->runner->fresh())['signed_build_id'])->toBe($cloneBuild->public_id);
 });
 
 it('rejects a clone build that kept the original\'s IDs', function () {
@@ -505,11 +556,11 @@ it('rejects a clone build whose application-identifier is not the clone\'s', fun
 });
 
 /** Hands a signed IPA to the verifier as the runner would have, and returns its verdict. */
-function verifyCloneBuild(SignedBuild $build, string $ipa): string
+function verifyCloneBuild(SignedBuild $build, string $ipa, array $report = ['keychain_group' => 'yes']): string
 {
     $path = 'builds/'.$build->public_id.'.ipa';
     Storage::disk('signed')->put($path, $ipa);
-    $build->forceFill(['status' => SignedBuildStatus::Signed, 'storage_path' => $path, 'sha256' => hash('sha256', $ipa), 'size_bytes' => strlen($ipa)])->save();
+    $build->forceFill(['status' => SignedBuildStatus::Signed, 'storage_path' => $path, 'sha256' => hash('sha256', $ipa), 'size_bytes' => strlen($ipa), 'signing_report' => $report])->save();
 
     return app(SignatureVerifier::class)->verify($build->fresh());
 }

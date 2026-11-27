@@ -169,6 +169,15 @@ class SignatureVerifier
         if ($applicationId !== null && $applicationId !== $grantedId) {
             return 'ENTITLEMENTS_MISMATCH';
         }
+        // A clone's keychain is apart from the original's only by its signature: the app holds exactly the
+        // group the lease named, and the runner says it narrowed it (a runner from before clones ignores
+        // keychain_group and would ship the profile's shared TEAM.* group, logged in as the original).
+        if ($clone !== null) {
+            $groups = $result->report['entitlements']['keychain-access-groups'] ?? null;
+            if ($groups !== [$expected->team->apple_team_id.'.'.$bundleIdentifier] || ($build->signing_report['keychain_group'] ?? null) !== 'yes') {
+                return 'KEYCHAIN_GROUP_MISMATCH';
+            }
+        }
 
         return null;
     }

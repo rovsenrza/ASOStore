@@ -59,6 +59,13 @@ class SigningService
     /** Where a delta pack keeps its manifest (docs/adr/DELTA_BUILDS.md, DELTA_V3.md). */
     private const PACK_MANIFEST = 'Payload/.delta-manifest.json';
 
+    /**
+     * The first runner version that signs clones (rebrand, keychain_group): an older runner ignores
+     * those lease fields and would sign a clone that shares the original's keychain, so it never leases one.
+     * Keep in step with RunnerConfig.currentVersion.
+     */
+    public const MIN_RUNNER_VERSION_FOR_CLONES = '2.5.0';
+
     /** The icon files a clone's lease carries (scripts/rebrand-ipa.py ICON_FILES), under clones/<public_id>/<icon sha256>/ on the artifacts disk. */
     public const CLONE_ICON_NAMES = [
         'RuStoreIcon60x60@2x.png', 'RuStoreIcon60x60@3x.png', 'RuStoreIcon76x76@2x~ipad.png', 'RuStoreIcon83.5x83.5@2x~ipad.png',
@@ -324,6 +331,11 @@ class SigningService
                     continue;
                 }
 
+                // A runner from before clones leaves a clone job for a newer runner.
+                if ($build->app_clone_id !== null && ! self::runnerSignsClones($runner)) {
+                    continue;
+                }
+
                 // A clone queued before its app went on the shim skip list can never be described: fail
                 // this one build and job here, so it never blocks the queue (describe() would throw and
                 // roll the transaction back, leaving it first in line for every poll).
@@ -342,6 +354,13 @@ class SigningService
 
             return null;
         });
+    }
+
+    public static function runnerSignsClones(Runner $runner): bool
+    {
+        $version = trim((string) $runner->version);
+
+        return $version !== '' && version_compare($version, self::MIN_RUNNER_VERSION_FOR_CLONES, '>=');
     }
 
     /**
