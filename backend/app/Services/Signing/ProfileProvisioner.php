@@ -16,6 +16,7 @@ use App\Services\Apple\AppleCredentialsException;
 use App\Services\Apple\AppleException;
 use App\Services\Apple\AppleIntegration;
 use App\Services\Apple\AppleRetryableException;
+use App\Services\Apple\BundleIdResources;
 use App\Services\Audit\Actor;
 use App\Services\Audit\AuditService;
 use App\Services\InstantCerts\ExternalSigning;
@@ -44,6 +45,7 @@ class ProfileProvisioner
         private readonly AppleIntegration $apple,
         private readonly AuditService $audit,
         private readonly AppGroupProvisioner $appGroups,
+        private readonly BundleIdResources $bundleIds,
     ) {}
 
     /**
@@ -267,6 +269,7 @@ class ProfileProvisioner
             $group = null; // assigned just now
         }
 
+        $recorded = false;
         try {
             $certificate->apple_certificate_id ??= $this->apple->findCertificate($team, $certificate->serial_number)
                 ?? throw new SigningUnavailable('CERTIFICATE_NOT_IN_TEAM', 'Apple does not list the runner certificate for this team.');
@@ -282,7 +285,7 @@ class ProfileProvisioner
                 }
             }
 
-            $bundleResource = $this->apple->ensureBundleId($team, $bundle, $name);
+            $bundleResource = $this->bundleIds->ensure($team, $bundle, $name, $recorded);
             // Before the profile: Apple builds its entitlements from the App ID's capabilities and groups.
             $this->apple->ensureCapabilities($team, $bundleResource, $capabilities);
             if ($group !== null) {
@@ -303,6 +306,10 @@ class ProfileProvisioner
         } catch (AppleCredentialsException $e) {
             throw new SigningUnavailable('APPLE_NOT_CONNECTED', $e->getMessage());
         } catch (AppleException $e) {
+            // A recorded App ID Apple refuses (deleted there since) is searched for again next time.
+            if ($recorded) {
+                $this->bundleIds->forget($team, $bundle);
+            }
             throw new SigningUnavailable($e->reason === 'APPLE_NOT_CONNECTED' ? 'APPLE_NOT_CONNECTED' : 'PROFILE_CREATION_FAILED', $e->getMessage());
         }
 

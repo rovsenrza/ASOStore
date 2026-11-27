@@ -5,6 +5,7 @@ use App\Enums\ArtifactStatus;
 use App\Enums\DeviceRegistrationStatus;
 use App\Models\AppArtifact;
 use App\Models\AppClone;
+use App\Models\AppleBundleId;
 use App\Models\AppleTeam;
 use App\Models\CatalogApp;
 use App\Models\Certificate;
@@ -155,3 +156,37 @@ function TeamAppEligibilityCount(): int
 {
     return TeamAppEligibility::query()->count();
 }
+
+it('records each App ID\'s resource ID and does not ask Apple for it again', function () {
+    $bundleCalls = fn (string $identifier) => count(array_filter($this->apple->calls, fn (string $call) => $call === "bundle:{$identifier}"));
+    app(ProfileProvisioner::class)->ensure($this->artifact, $this->device);
+    $resource = AppleBundleId::query()->where(['apple_team_id' => $this->team->id, 'identifier' => 'com.ruappstore.vk'])->value('resource_id');
+    expect($bundleCalls('com.ruappstore.vk'))->toBe(1)
+        ->and($resource)->toBe(array_search('com.ruappstore.vk', $this->apple->bundles, true))
+        ->and(AppleBundleId::query()->where('apple_team_id', $this->team->id)->pluck('identifier')->sort()->values()->all())
+        ->toBe(['com.ruappstore.vk', 'com.ruappstore.vk.share', 'com.ruappstore.vk.widget']);
+
+    // A new profile (the old one expired) for the same IDs: no Apple bundle lookup at all.
+    SigningProfile::query()->update(['expires_at' => now()->subDay()]);
+    app(ProfileProvisioner::class)->ensure($this->artifact, $this->device);
+    expect($bundleCalls('com.ruappstore.vk'))->toBe(1)
+        ->and($bundleCalls('com.ruappstore.vk.share'))->toBe(1)
+        ->and(array_filter($this->apple->calls, fn (string $call) => str_starts_with($call, 'profile:')))->toHaveCount(6);
+
+    // Clones are recorded too, each under its own ID.
+    app(ProfileProvisioner::class)->ensure($this->artifact, $this->device, $this->clone);
+    SigningProfile::query()->update(['expires_at' => now()->subDay()]);
+    app(ProfileProvisioner::class)->ensure($this->artifact, $this->device, $this->clone);
+    expect($bundleCalls('com.ruappstore.vk.c2'))->toBe(1)
+        ->and(AppleBundleId::query()->where('identifier', 'like', 'com.ruappstore.vk.c2%')->count())->toBe(3);
+});
+
+it('searches Apple again for a recorded App ID that Apple refuses', function () {
+    AppleBundleId::create(['apple_team_id' => $this->team->id, 'identifier' => 'com.ruappstore.vk', 'resource_id' => 'GONE']);
+    $this->apple->onCreateProfile = fn ($team, string $resource) => $resource === 'GONE'
+        ? throw new App\Services\Apple\AppleException('No such bundle ID.', 'NOT_FOUND')
+        : null;
+
+    expect(fn () => app(ProfileProvisioner::class)->ensure($this->artifact, $this->device))->toThrow(App\Services\Signing\SigningUnavailable::class);
+    expect(AppleBundleId::query()->where('identifier', 'com.ruappstore.vk')->exists())->toBeFalse();
+});
