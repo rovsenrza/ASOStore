@@ -96,9 +96,9 @@ struct InstallFlowTests {
         let coordinator = coordinator(transport, store: persisted)
 
         await coordinator.act(on: app())
-        try await waitUntil { coordinator.installations[appID] == nil }
+        try await waitUntil { coordinator.installations[.app(appID)] == nil }
 
-        #expect(persisted.load()[appID] == nil)
+        #expect(persisted.load()[.app(appID)] == nil)
         #expect(coordinator.state(for: app()) == .get)
         try await expectNoMorePolls(transport)
     }
@@ -114,7 +114,7 @@ struct InstallFlowTests {
         try await expectNoMorePolls(transport)
 
         // Still there for resume() after the next sign-in.
-        #expect(persisted.load()[appID] != nil)
+        #expect(persisted.load()[.app(appID)] != nil)
         #expect(coordinator.state(for: app()) == .preparing(progress: 0.5))
     }
 
@@ -271,7 +271,7 @@ struct InstallFlowTests {
 
         #expect(opened.urls.first?.scheme == "itms-services")
         #expect(prepares(transport) == 0)
-        #expect(coordinator.installations[appID]?.id == ready.id)
+        #expect(coordinator.installations[.app(appID)]?.id == ready.id)
         coordinator.pausePolling()
     }
 

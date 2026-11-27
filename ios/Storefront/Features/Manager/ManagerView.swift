@@ -74,7 +74,7 @@ struct ManagerView: View {
         case .loading:
             LibrarySkeleton()
         case .loaded:
-            let sections = model.sections(live: installations.installations)
+            let sections = model.sections(live: installations.appInstallations)
             if sections.isEmpty {
                 emptyLibrary
             } else {

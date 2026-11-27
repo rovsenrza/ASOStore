@@ -43,7 +43,7 @@ struct InstallationCoordinatorTests {
 
         await coordinator.act(on: app())
         #expect(coordinator.state(for: app()) == .preparing(progress: 0.5))
-        #expect(persisted.load()[appID] != nil)
+        #expect(persisted.load()[.app(appID)] != nil)
 
         try await waitUntil { !opened.urls.isEmpty }
         #expect(opened.urls.first?.scheme == "itms-services")
@@ -67,7 +67,7 @@ struct InstallationCoordinatorTests {
 
     @Test func resumesAnInstallationAfterRelaunch() async throws {
         let persisted = store()
-        persisted.save(appID: appID, installationID: "01j8zq4m6r2x9d3k5v7w1y0b2c")
+        persisted.save(.app(appID), installationID: "01j8zq4m6r2x9d3k5v7w1y0b2c")
 
         let opened = Opened()
         let coordinator = InstallationCoordinator(
@@ -86,7 +86,7 @@ struct InstallationCoordinatorTests {
     /// The app still holds READY_TO_INSTALL while the server has expired the build behind it.
     @Test func startsAFreshInstallationWhenTheOldOneExpired() async throws {
         let persisted = store()
-        persisted.save(appID: appID, installationID: "01j8zq4m6r2x9d3k5v7w1y0b2c")
+        persisted.save(.app(appID), installationID: "01j8zq4m6r2x9d3k5v7w1y0b2c")
         let authorizations = Counter()
         let polls = Counter()
         let transport = ScriptedTransport { request in
@@ -136,6 +136,31 @@ struct InstallationCoordinatorTests {
         #expect(library.map(\.isActive) == [false, true])
         #expect(library.first?.deliveredAt == "2026-09-30T10:05:02Z")
         #expect(library.last?.buildNumber == "118")
+    }
+
+    @Test func aClonesInstallationIsKeptApartFromTheAppsOwn() async throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let own = try decoder.decode(APIEnvelope<InstallationDTO>.self, from: Fixtures.data("installation-preparing")).data
+        let clone = try decoder.decode(APIEnvelope<CloneInstallationDTO>.self, from: Fixtures.data("clone-created")).data.installation
+        #expect(own.app.id == clone.app.id)
+
+        let persisted = store()
+        let coordinator = InstallationCoordinator(
+            repository: PreparationRepository(api: .stubbed(transport())),
+            store: persisted,
+            openURL: { _ in true },
+            pollDelay: { _ in .seconds(3600) }
+        )
+        coordinator.follow(own)
+        coordinator.follow(clone)
+
+        #expect(coordinator.installations[.app(appID)]?.id == own.id)
+        #expect(coordinator.installations[.clone(clone.clone!.id)]?.id == clone.id)
+        #expect(coordinator.appInstallations.keys.sorted() == [appID])
+        #expect(coordinator.state(for: app()) == own.installState)
+        #expect(persisted.load() == [.app(appID): own.id, .clone(clone.clone!.id): clone.id])
+        coordinator.pausePolling()
     }
 
     private func waitUntil(_ condition: @MainActor () -> Bool) async throws {

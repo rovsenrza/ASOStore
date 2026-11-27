@@ -109,7 +109,7 @@ private struct ImportRow: View {
     @State private var isWorking = false
 
     private var installState: InstallState? {
-        installations.installations[item.id]?.installState
+        installations.installations[.app(item.id)]?.installState
     }
 
     private var isPreparing: Bool {

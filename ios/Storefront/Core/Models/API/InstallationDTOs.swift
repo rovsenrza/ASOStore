@@ -19,6 +19,8 @@ nonisolated struct InstallationDTO: Codable, Hashable, Sendable, Identifiable {
     let status: InstallationStatus
     let statusReason: String?
     let app: AppRef
+    /// The clone this installation is for; nil (or absent) for the app's own installation.
+    var clone: CloneRefDTO? = nil
     let version: String?
     let buildNumber: String?
     let preparation: Preparation

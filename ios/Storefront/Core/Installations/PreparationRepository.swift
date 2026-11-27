@@ -8,6 +8,14 @@ nonisolated struct PreparationRepository: Sendable {
         try await api.post("/apps/\(appID)/prepare", as: InstallationDTO.self).data
     }
 
+    /// `POST /apps/{app}/prepare`, or `POST /clones/{clone}/prepare` for a clone.
+    func prepare(_ target: InstallTarget) async throws -> InstallationDTO {
+        switch target {
+        case .app(let appID): try await prepare(appID: appID)
+        case .clone(let cloneID): try await api.post("/clones/\(cloneID)/prepare", as: InstallationDTO.self).data
+        }
+    }
+
     func installation(id: String) async throws -> InstallationDTO {
         try await api.get("/installations/\(id)", as: InstallationDTO.self).data
     }
