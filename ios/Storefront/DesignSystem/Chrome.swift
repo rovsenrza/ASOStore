@@ -26,7 +26,10 @@ extension View {
         if #available(iOS 26, *), Chrome.usesGlass {
             glassEffect(.regular, in: .capsule)
         } else {
-            background(.regularMaterial, in: Capsule())
+            // Not `background(_:in:)`: on iOS 26+ that overload hands the capsule down as the
+            // container shape, and content clipped with a container-relative shape (the install
+            // bar's icon) turns into a circle.
+            background { Capsule().fill(.regularMaterial) }
                 .overlay(Capsule().strokeBorder(AppPalette.separator, lineWidth: 0.5))
                 .floatingShadow()
         }

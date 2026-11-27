@@ -9,9 +9,6 @@ struct InstallBar: View {
     var body: some View {
         HStack(spacing: AppSpacing.cozy) {
             AppIconView(app: app, size: IconSize.small)
-                // On iOS 26+ the fallback's `background(_:in: Capsule())` hands the bar's capsule down as the container
-                // shape, and the icon's clip follows it (a circle). A rectangle container leaves the icon's own clip alone.
-                .containerShape(Rectangle())
             Text(app.name)
                 .font(.rowSubtitle.weight(.semibold))
                 .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
