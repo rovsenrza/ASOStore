@@ -360,6 +360,163 @@ extension SigningTests {
     }
 }
 
+/// A clone's keychain: every bundle is signed with its own application-identifier and the clone's one group.
+extension SigningTests {
+    static let group = "TESTTEAM01.com.ruappstore.test"
+
+    /// The entitlements in the signature of a bundle's main executable.
+    static func signedEntitlements(_ bundle: URL) throws -> [String: Any] {
+        let info = try #require(try PropertyListSerialization.propertyList(from: Data(contentsOf: bundle.appendingPathComponent("Info.plist")), format: nil) as? [String: Any])
+        let executable = try #require(info["CFBundleExecutable"] as? String)
+        let signature = try #require(try CodeSignature.read(fileAt: bundle.appendingPathComponent(executable)).first)
+        let data = try #require(signature.entitlements)
+        return try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+    }
+
+    static func profileEntitlements(_ profile: Data) throws -> [String: Any] {
+        try Signer.profileEntitlements(Signer.profilePlist(profile))
+    }
+
+    /// Everything but the keychain groups, as plists compare.
+    static func withoutKeychain(_ entitlements: [String: Any]) throws -> Data {
+        var rest = entitlements
+        rest.removeValue(forKey: "keychain-access-groups")
+        return try PropertyListSerialization.data(fromPropertyList: rest, format: .xml, options: 0)
+    }
+
+    /// The shim to inject: any Mach-O will do for zsign, so the fixture's own executable.
+    static func shim(_ setup: SigningSetup) throws -> SigningJob.InjectDylib {
+        let app = try Signer.unpack(setup.source, into: setup.folder.root.appendingPathComponent("shim-source"), code: "TEST_SETUP")
+        return .init(name: "RuStoreCompat.dylib", content: try Data(contentsOf: app.appendingPathComponent("DemoApp")).base64EncodedString())
+    }
+
+    /// The app and the extension each keep their own application-identifier and every other entitlement of
+    /// their own profile, and both hold only the clone's group; the shim is injected as for any other build
+    /// (one copy at the app root, loaded by the extension from there); and the signed app verifies.
+    @Test func aCloneWithAnExtensionSignsEveryBundleWithTheClonesKeychainGroup() throws {
+        let setup = try SigningSetup()
+        defer { setup.remove() }
+        let (source, plain, extensionProfile) = try setup.withExtension()
+        var job = plain
+        job.keychainGroup = Self.group
+        job.injectDylibs = [try Self.shim(setup)]
+
+        let output = try Signer().sign(job: job, identity: setup.identity, source: source, workDirectory: setup.work)
+        #expect(output.report["keychain_group"] == "yes")
+        #expect(output.report["codesign"]?.contains("Extensions=1") == true)
+        let checked = try Signer.unpack(output.ipa, into: setup.work.appendingPathComponent("checked-clone"), code: "TEST_SETUP")
+        let appex = checked.appendingPathComponent("PlugIns/Tunnel.appex")
+        let appProfile = try #require(Data(base64Encoded: job.profile.content))
+
+        for (bundle, identifier, profile) in [(checked, job.bundleIdentifier, appProfile), (appex, job.nested[0].bundleIdentifier, extensionProfile)] {
+            let signed = try Self.signedEntitlements(bundle)
+            #expect(signed["application-identifier"] as? String == "TESTTEAM01.\(identifier)")
+            #expect(signed["keychain-access-groups"] as? [String] == [Self.group])
+            #expect(try Self.withoutKeychain(signed) == Self.withoutKeychain(Self.profileEntitlements(profile)))
+            #expect(try Data(contentsOf: bundle.appendingPathComponent("embedded.mobileprovision")) == profile)
+        }
+        let extensionBinary = try Data(contentsOf: appex.appendingPathComponent("DemoApp"))
+        #expect(extensionBinary.range(of: Data("@executable_path/../../RuStoreCompat.dylib".utf8)) != nil)
+        #expect(FileManager.default.fileExists(atPath: checked.appendingPathComponent("RuStoreCompat.dylib").path))
+        #expect(!FileManager.default.fileExists(atPath: appex.appendingPathComponent("RuStoreCompat.dylib").path))
+        #if os(macOS)
+        let verified = try Shell.run("codesign", ["--verify", "--deep", "--strict", checked.path])
+        #expect(verified.status == 0 || verified.error.contains("CSSMERR_TP_NOT_TRUSTED"), "\(verified.error)")
+        #endif
+    }
+
+    /// The same without injected dylibs, and on the delta path, which signs the tree in place.
+    @Test func aCloneWithAnExtensionSignsInPlaceWithoutDylibs() throws {
+        let setup = try SigningSetup()
+        defer { setup.remove() }
+        let (source, plain, _) = try setup.withExtension()
+        var job = plain
+        job.keychainGroup = Self.group
+        let prepared = try Signer().prepare(job: job, identity: setup.identity, source: source, workDirectory: setup.work)
+        let (result, _) = try Signer().runZsign(prepared, head: [], tail: [], timeout: 300)
+        #expect(result.status == 0)
+        _ = try Signer.verify(app: prepared.app, job: job, profile: prepared.profileData, workDirectory: setup.work)
+        for bundle in [prepared.app, prepared.app.appendingPathComponent("PlugIns/Tunnel.appex")] {
+            #expect(try Self.signedEntitlements(bundle)["keychain-access-groups"] as? [String] == [Self.group])
+        }
+        #expect(!FileManager.default.fileExists(atPath: setup.work.appendingPathComponent("held-extensions").path))
+    }
+
+    /// A clone without extensions and an instant-certificate clone: one zsign run, one narrowed -e.
+    @Test func aCloneWithoutExtensionsOrWithOneProfileIsNarrowedByItsEntitlementsFile() throws {
+        let setup = try SigningSetup()
+        defer { setup.remove() }
+        var alone = setup.job
+        alone.keychainGroup = "TESTTEAM01.com.example.storefront.demo"
+        let output = try Signer().sign(job: alone, identity: setup.identity, source: setup.source, workDirectory: setup.work)
+        let app = try Signer.unpack(output.ipa, into: setup.work.appendingPathComponent("checked-alone"), code: "TEST_SETUP")
+        let signed = try Self.signedEntitlements(app)
+        #expect(signed["keychain-access-groups"] as? [String] == ["TESTTEAM01.com.example.storefront.demo"])
+        #expect(signed["application-identifier"] as? String == "TESTTEAM01.com.example.storefront.demo")
+
+        let (source, plain, _) = try setup.withExtension()
+        var single = plain
+        single.singleProfile = true
+        single.keychainGroup = Self.group
+        single.nested[0].profile = single.profile
+        let work = try setup.folder.root.appendingPathComponent("job-single", isDirectory: true).createdDirectory()
+        let prepared = try Signer().prepare(job: single, identity: setup.identity, source: source, workDirectory: work)
+        #expect(prepared.extensionSigning == nil)
+        let singleOutput = try Signer().sign(job: single, identity: setup.identity, source: source, workDirectory: work.appendingPathComponent("sign").createdDirectory())
+        let checked = try Signer.unpack(singleOutput.ipa, into: work.appendingPathComponent("checked"), code: "TEST_SETUP")
+        let profile = try Self.profileEntitlements(#require(Data(base64Encoded: single.profile.content)))
+        for bundle in [checked, checked.appendingPathComponent("PlugIns/Tunnel.appex")] {
+            let entitlements = try Self.signedEntitlements(bundle)
+            #expect(entitlements["keychain-access-groups"] as? [String] == [Self.group])
+            #expect(try Self.withoutKeychain(entitlements) == Self.withoutKeychain(profile))
+        }
+    }
+
+    /// A plain job with an extension keeps its one zsign run and arguments, and each bundle its profile's entitlements.
+    @Test func aPlainJobWithAnExtensionIsSignedAsBefore() throws {
+        let setup = try SigningSetup()
+        defer { setup.remove() }
+        let (source, job, extensionProfile) = try setup.withExtension()
+        let prepared = try Signer().prepare(job: job, identity: setup.identity, source: source, workDirectory: setup.work)
+        #expect(prepared.extensionSigning == nil)
+        #expect(prepared.common == ["-k", setup.identity.privateKey.path, "-c", setup.identity.certificate.path,
+                                    "-m", setup.work.appendingPathComponent("profile.mobileprovision").path,
+                                    "-m", setup.work.appendingPathComponent("nested-0.mobileprovision").path])
+
+        let output = try Signer().sign(job: job, identity: setup.identity, source: source,
+                                       workDirectory: setup.folder.root.appendingPathComponent("job-plain", isDirectory: true).createdDirectory())
+        #expect(output.report["keychain_group"] == nil)
+        let checked = try Signer.unpack(output.ipa, into: setup.work.appendingPathComponent("checked-plain"), code: "TEST_SETUP")
+        let appProfile = try #require(Data(base64Encoded: job.profile.content))
+        for (bundle, profile) in [(checked, appProfile), (checked.appendingPathComponent("PlugIns/Tunnel.appex"), extensionProfile)] {
+            let signed = try Self.signedEntitlements(bundle)
+            #expect(signed["keychain-access-groups"] as? [String] == ["TESTTEAM01.*"])
+            #expect(try PropertyListSerialization.data(fromPropertyList: signed, format: .xml, options: 0)
+                    == PropertyListSerialization.data(fromPropertyList: Self.profileEntitlements(profile), format: .xml, options: 0))
+        }
+
+        // The same signed app, checked as a clone, fails: its keychain is the team's.
+        var clone = job
+        clone.keychainGroup = Self.group
+        #expect(throws: RunnerError.self) { try Signer.verify(app: checked, job: clone, profile: appProfile, workDirectory: setup.work) }
+    }
+}
+
+@Suite struct KeychainNarrowingTests {
+    @Test func narrowsOnlyAGroupTheEntitlementsGrant() throws {
+        let entitlements: [String: Any] = ["application-identifier": "ABCDE12345.com.a.c2", "keychain-access-groups": ["ABCDE12345.*"], "get-task-allow": false]
+        let narrowed = try Signer.narrowingKeychain(entitlements, to: "ABCDE12345.com.a.c2")
+        #expect(narrowed["keychain-access-groups"] as? [String] == ["ABCDE12345.com.a.c2"])
+        #expect(narrowed["application-identifier"] as? String == "ABCDE12345.com.a.c2")
+        #expect(narrowed["get-task-allow"] as? Bool == false)
+        #expect(try Signer.narrowingKeychain(["keychain-access-groups": ["ABCDE12345.com.a.c2"]], to: "ABCDE12345.com.a.c2").count == 1)
+
+        for refused: [String: Any] in [[:], ["keychain-access-groups": ["OTHER12345.*"]], ["keychain-access-groups": ["ABCDE12345.com.b"]]] {
+            #expect(throws: RunnerError.self) { try Signer.narrowingKeychain(refused, to: "ABCDE12345.com.a.c2") }
+        }
+    }
+}
+
 private extension URL {
     func createdDirectory() throws -> URL {
         try FileManager.default.createDirectory(at: self, withIntermediateDirectories: true)

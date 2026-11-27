@@ -7,7 +7,9 @@ import Foundation
 /// Frameworks/, the extensions, then the app, repacks) → unpack the result and
 /// check its signatures (CodeSignature). Without extensions the entitlements are
 /// derived from the profile and passed with -e; with extensions each bundle takes
-/// its own profile's entitlements. Everything happens in a private job folder
+/// its own profile's entitlements. A clone (lease keychain_group) has every bundle's keychain access
+/// narrowed to its own group, which takes several zsign runs when it has extensions (runZsign).
+/// Everything happens in a private job folder
 /// that is deleted afterwards (P6-RUN-02).
 public struct Signer: Sendable {
     /// zsign executable, a path or a name looked up in PATH.
@@ -82,6 +84,8 @@ public struct Signer: Sendable {
         var teamPrefixRewrites: Int
         /// Where zsign runs (it keeps its hash cache there).
         var directory: URL
+        /// A clone with extensions only: each extension's own signing run (see runZsign). Nil for every other job.
+        var extensionSigning: [ExtensionSigning]? = nil
     }
 
     func prepare(job: SigningJob, identity: IdentityFiles, source: URL, workDirectory: URL) throws -> Prepared {
@@ -196,15 +200,39 @@ public struct Signer: Sendable {
         // zsign 1.1.2's warm hash cache seals the already signed main executable
         // as a resource. Reuse downloads and unpacked trees, but rebuild seals.
         var arguments = ["-k", identity.privateKey.path, "-c", identity.certificate.path, "-m", profileFile.path]
+        var extensionSigning: [ExtensionSigning]? = nil
         if job.singleProfile {
             // An external profile's explicit App ID is not the bundle's: iOS only accepts entitlements the
             // profile grants, so no -e — zsign gives every bundle the profile's own entitlements unchanged.
-            _ = try Self.profilePlist(profileData)
+            let plist = try Self.profilePlist(profileData)
+            // A clone: those same entitlements for every bundle, with keychain access narrowed to its group.
+            if let group = job.keychainGroup {
+                let entitlements = try Self.narrowingKeychain(Self.profileEntitlements(plist), to: group)
+                arguments += ["-e", try Self.writeEntitlements(entitlements, to: workDirectory.appendingPathComponent("entitlements.plist")).path]
+            }
         } else if job.nested.isEmpty {
-            let entitlements = try Self.entitlements(fromProfile: profileData, bundleIdentifier: job.bundleIdentifier, teamIdentifier: job.teamIdentifier)
+            var entitlements = try Self.entitlements(fromProfile: profileData, bundleIdentifier: job.bundleIdentifier, teamIdentifier: job.teamIdentifier)
+            if let group = job.keychainGroup { entitlements = try Self.narrowingKeychain(entitlements, to: group) }
             let entitlementsFile = workDirectory.appendingPathComponent("entitlements.plist")
             try PropertyListSerialization.data(fromPropertyList: entitlements, format: .xml, options: 0).write(to: entitlementsFile)
             arguments += ["-e", entitlementsFile.path]
+        } else if let group = job.keychainGroup {
+            // A clone with extensions: each bundle needs its own application-identifier and the clone's one
+            // keychain group, and zsign takes one -e for all of them. So the app is signed with its own -e
+            // and each extension separately with its own (runZsign); every entitlements file is that bundle's
+            // profile's entitlements, unchanged but for the keychain group.
+            try Self.checkProfile(profileData, bundleIdentifier: job.bundleIdentifier, teamIdentifier: job.teamIdentifier)
+            let appEntitlements = try Self.narrowingKeychain(Self.profileEntitlements(Self.profilePlist(profileData)), to: group)
+            arguments += ["-e", try Self.writeEntitlements(appEntitlements, to: workDirectory.appendingPathComponent("entitlements.plist")).path]
+            extensionSigning = try job.nested.enumerated().map { index, nested in
+                let data = try Self.decodeProfile(nested.profile)
+                try Self.checkProfile(data, bundleIdentifier: nested.bundleIdentifier, teamIdentifier: job.teamIdentifier)
+                let file = workDirectory.appendingPathComponent("nested-\(index).mobileprovision")
+                try data.write(to: file)
+                let entitlements = try Self.narrowingKeychain(Self.profileEntitlements(Self.profilePlist(data)), to: group)
+                let entitlementsFile = try Self.writeEntitlements(entitlements, to: workDirectory.appendingPathComponent("nested-\(index)-entitlements.plist"))
+                return ExtensionSigning(path: nested.path, arguments: ["-k", identity.privateKey.path, "-c", identity.certificate.path, "-m", file.path, "-e", entitlementsFile.path])
+            }
         } else {
             // zsign matches each profile to the bundle whose ID it was made for. No -e here:
             // one entitlements file would be applied to every bundle, giving the extensions
@@ -233,17 +261,84 @@ public struct Signer: Sendable {
             }
         }
         return Prepared(started: started, workspace: workspace, app: app, profileData: profileData, common: arguments, injection: injection,
-                        injected: injected, teamPrefixRewrites: teamPrefixRewrites, directory: workspace?.directory ?? workDirectory)
+                        injected: injected, teamPrefixRewrites: teamPrefixRewrites, directory: workspace?.directory ?? workDirectory,
+                        extensionSigning: extensionSigning)
+    }
+
+    /// One extension of a clone, signed on its own: its path in the app and zsign's arguments for it.
+    struct ExtensionSigning {
+        var path: String
+        var arguments: [String]
+    }
+
+    /// Runs zsign over the prepared tree: `head` goes after `-f` (`-z LEVEL`), `tail` before the app (`-o FILE`).
+    /// Returns the result to check and the log to report (the first run's: the one that hashed everything).
+    ///
+    /// Every job but a clone with extensions is one zsign run, with the arguments it has always had. A
+    /// clone with extensions cannot be one run: zsign 1.1.2 applies one -e to every bundle and re-signs
+    /// every nested bundle when it signs an app, and its object cache is the only thing that makes it
+    /// skip one. So:
+    ///   1. the usual run (only when dylibs are injected): frameworks, the dylibs and their load commands
+    ///      in the app and, with -P, in every extension, exactly as any other build;
+    ///   2. the extensions are moved out of the app and the app is signed alone (-f, no injection): zsign's
+    ///      cache in the job folder now lists the app's objects without the extensions;
+    ///   3. each extension is signed alone with its own profile and entitlements (-f);
+    ///   4. the extensions go back, the app's CodeResources is removed, and the app is signed again without
+    ///      -f: zsign reads its cache, so it signs only the app's own objects, and builds a new seal that
+    ///      covers the extensions as they now are. No -l here: that would make zsign start over (and re-sign
+    ///      the extensions). The code is unchanged since step 2, so the cached page hashes still hold.
+    /// verify() then checks each bundle's application-identifier and keychain group: if zsign ever did
+    /// re-sign an extension in step 4, the job fails rather than ship the app's entitlements in it.
+    func runZsign(_ prepared: Prepared, head: [String], tail: [String], timeout: TimeInterval) throws -> (result: Shell.Result, log: String) {
+        let app = prepared.app
+        guard let extensions = prepared.extensionSigning else {
+            let result = try Shell.run(zsign, ["-f"] + head + prepared.common + prepared.injection + tail + [app.path], in: prepared.directory, timeout: timeout)
+            return (result, result.output)
+        }
+        var firstLog: String?
+        func run(_ arguments: [String]) throws -> Shell.Result {
+            let result = try Shell.run(zsign, arguments, in: prepared.directory, timeout: timeout)
+            if firstLog == nil { firstLog = result.output }
+            return result
+        }
+
+        if !prepared.injection.isEmpty {
+            let result = try run(["-f"] + prepared.common + prepared.injection + [app.path])
+            guard result.status == 0 else { return (result, result.output) }
+        }
+
+        let files = FileManager.default
+        let held = prepared.directory.appendingPathComponent("held-extensions", isDirectory: true)
+        try? files.removeItem(at: held)
+        let places = try extensions.enumerated().map { index, item -> (inApp: URL, held: URL) in
+            let folder = held.appendingPathComponent(String(index), isDirectory: true)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            let inApp = app.appendingPathComponent(item.path, isDirectory: true)
+            return (inApp, folder.appendingPathComponent(inApp.lastPathComponent, isDirectory: true))
+        }
+        for place in places { try files.moveItem(at: place.inApp, to: place.held) }
+
+        let alone = try run(["-f"] + prepared.common + [app.path])
+        guard alone.status == 0 else { return (alone, alone.output) }
+        for (item, place) in zip(extensions, places) {
+            let result = try run(["-f"] + item.arguments + [place.held.path])
+            guard result.status == 0 else { return (result, result.output) }
+        }
+
+        for place in places { try files.moveItem(at: place.held, to: place.inApp) }
+        try? files.removeItem(at: held)
+        try files.removeItem(at: app.appendingPathComponent("_CodeSignature/CodeResources"))
+        let sealed = try run(head + prepared.common + tail + [app.path])
+        return (sealed, firstLog ?? sealed.output)
     }
 
     /// zsign with `-o`: signs the tree and zips it; then the zip is unpacked and verified.
     func zipBuild(_ prepared: Prepared, job: SigningJob, source: URL, workDirectory: URL) throws -> Output {
-        let (workspace, app, profileData) = (prepared.workspace, prepared.app, prepared.profileData)
-        let arguments = ["-f", "-z", String(zipLevel)] + prepared.common + prepared.injection
+        let (workspace, profileData) = (prepared.workspace, prepared.profileData)
         let output = workDirectory.appendingPathComponent("signed.ipa")
         let signingStarted = Date()
-        let zsigned = try Shell.run(zsign, arguments + ["-o", output.path, app.path], in: prepared.directory,
-                                    timeout: Shell.timeout(forBytes: max(Int64(job.source.sizeBytes), Self.size(of: source))))
+        let (zsigned, zsignLog) = try runZsign(prepared, head: ["-z", String(zipLevel)], tail: ["-o", output.path],
+                                               timeout: Shell.timeout(forBytes: max(Int64(job.source.sizeBytes), Self.size(of: source))))
         let signingSeconds = Date().timeIntervalSince(signingStarted)
         guard zsigned.status == 0, FileManager.default.fileExists(atPath: output.path) else {
             // Killed by a signal (OOM killer, container stop) is worth another try; a zsign error is not.
@@ -260,7 +355,7 @@ public struct Signer: Sendable {
         let verificationSeconds = Date().timeIntervalSince(verificationStarted)
         let sha256 = try RequestSigner.sha256(fileAt: output)
         try workspace?.commit()
-        var report = Self.report(job, prepared, signature: signature, zsignSeconds: signingSeconds, verificationSeconds: verificationSeconds, cleanLog: Self.cleanLog(zsigned.output))
+        var report = Self.report(job, prepared, signature: signature, zsignSeconds: signingSeconds, verificationSeconds: verificationSeconds, cleanLog: Self.cleanLog(zsignLog))
         report["zip_level"] = String(zipLevel)
         return Output(ipa: output, sha256: sha256, report: report)
     }
@@ -296,8 +391,8 @@ public struct Signer: Sendable {
         let prepared = try prepare(job: job, identity: identity, source: source, workDirectory: workDirectory)
 
         let signingStarted = Date()
-        let zsigned = try Shell.run(zsign, ["-f"] + prepared.common + prepared.injection + [prepared.app.path], in: prepared.directory,
-                                    timeout: Shell.timeout(forBytes: max(Int64(job.source.sizeBytes), Self.size(of: source))))
+        let (zsigned, zsignLog) = try runZsign(prepared, head: [], tail: [],
+                                               timeout: Shell.timeout(forBytes: max(Int64(job.source.sizeBytes), Self.size(of: source))))
         let signingSeconds = Date().timeIntervalSince(signingStarted)
         guard zsigned.status == 0 else {
             throw RunnerError.job(code: "CODESIGN_FAILED", message: Shell.truncated(Self.zsignError(zsigned.output + zsigned.error)), retryable: zsigned.killedBySignal)
@@ -311,7 +406,7 @@ public struct Signer: Sendable {
 
         let pack = workDirectory.appendingPathComponent("delta.pack")
         let treeRoot = prepared.app.deletingLastPathComponent().deletingLastPathComponent()
-        var report = Self.report(job, prepared, signature: signature, zsignSeconds: signingSeconds, verificationSeconds: verificationSeconds, cleanLog: Self.cleanLog(zsigned.output))
+        var report = Self.report(job, prepared, signature: signature, zsignSeconds: signingSeconds, verificationSeconds: verificationSeconds, cleanLog: Self.cleanLog(zsignLog))
 
         // Delta v2 first when the lease asks for it; any trouble there ends in the v1 tree pack.
         if job.delta.version == 2 {
@@ -471,6 +566,7 @@ public struct Signer: Sendable {
         guard job.singleProfile || signedEntitlements?["application-identifier"] as? String == "\(job.teamIdentifier).\(job.bundleIdentifier)" else {
             throw RunnerError.job(code: "ENTITLEMENTS_MISMATCH", message: "Signed application-identifier is not \(job.teamIdentifier).\(job.bundleIdentifier)", retryable: false)
         }
+        try checkKeychainGroup(signedEntitlements, of: job, bundle: app.lastPathComponent)
 
         func checkFrameworks(of bundle: URL) throws -> Int {
             let code = try nestedCode(in: bundle)
@@ -505,10 +601,20 @@ public struct Signer: Sendable {
             guard job.singleProfile || nestedEntitlements?["application-identifier"] as? String == "\(job.teamIdentifier).\(nested.bundleIdentifier)" else {
                 throw RunnerError.job(code: "ENTITLEMENTS_MISMATCH", message: "\(nested.path) application-identifier is not \(job.teamIdentifier).\(nested.bundleIdentifier)", retryable: false)
             }
+            try checkKeychainGroup(nestedEntitlements, of: job, bundle: nested.path)
             nestedCount += 1 + (try checkFrameworks(of: bundle))
         }
 
         return "Identifier=\(main.identifier); TeamIdentifier=\(job.teamIdentifier); Authority=\(certificate); CDHash=\(main.cdHash); Nested=\(nestedCount); Extensions=\(job.nested.count)"
+    }
+
+    /// A clone's bundle must hold its keychain group and no other (any other job: nothing to check).
+    static func checkKeychainGroup(_ entitlements: [String: Any]?, of job: SigningJob, bundle: String) throws {
+        guard let group = job.keychainGroup else { return }
+        let groups = entitlements?["keychain-access-groups"] as? [String]
+        guard groups == [group] else {
+            throw RunnerError.job(code: "ENTITLEMENTS_MISMATCH", message: "\(bundle) keychain-access-groups are \(groups ?? []), clone needs [\(group)]", retryable: false)
+        }
     }
 
     /// Refuses bundles that cannot be signed from this lease: watch apps and App Clips
@@ -895,6 +1001,37 @@ public struct Signer: Sendable {
         entitlements["application-identifier"] = "\(teamIdentifier).\(bundleIdentifier)"
         entitlements["com.apple.developer.team-identifier"] = teamIdentifier
         return entitlements
+    }
+
+    /// A profile's Entitlements as they are (what zsign signs a bundle with when it takes them from its -m).
+    static func profileEntitlements(_ plist: Data) throws -> [String: Any] {
+        guard let profile = try PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any],
+              let entitlements = profile["Entitlements"] as? [String: Any] else {
+            throw RunnerError.job(code: "PROFILE_INVALID", message: "Profile has no Entitlements", retryable: false)
+        }
+        return entitlements
+    }
+
+    /// A clone's entitlements: these, with keychain-access-groups replaced by the clone's one group, so its
+    /// keychain is apart from the original's (iOS takes the first group as the default for new items).
+    /// The group must fall under what the entitlements already grant (`<TEAM>.*` from Apple), or iOS would
+    /// refuse the app; a profile without it fails the job instead of shipping a clone that shares a keychain.
+    static func narrowingKeychain(_ entitlements: [String: Any], to group: String) throws -> [String: Any] {
+        let granted = entitlements["keychain-access-groups"] as? [String] ?? []
+        let covered = granted.contains { pattern in
+            pattern == group || (pattern.hasSuffix(".*") && group.hasPrefix(pattern.dropLast()))
+        }
+        guard covered else {
+            throw RunnerError.job(code: "KEYCHAIN_GROUP_NOT_GRANTED", message: "Profile keychain groups \(granted) do not cover \(group)", retryable: false)
+        }
+        var narrowed = entitlements
+        narrowed["keychain-access-groups"] = [group]
+        return narrowed
+    }
+
+    static func writeEntitlements(_ entitlements: [String: Any], to file: URL) throws -> URL {
+        try PropertyListSerialization.data(fromPropertyList: entitlements, format: .xml, options: 0).write(to: file)
+        return file
     }
 
     /// Frameworks and dylibs directly under Frameworks/.
