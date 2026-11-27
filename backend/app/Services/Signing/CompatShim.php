@@ -189,16 +189,24 @@ class CompatShim
     }
 
     /**
-     * Why a clone of this app cannot be signed, or null when it can: the app is on the shim skip list, or
-     * the shim itself is unavailable. Checked before a clone build is provisioned and before it is leased,
-     * so an unsupported clone fails its own build and never the runner's queue.
+     * Why a clone of this app cannot be signed, or null when it can: the app is on the shim skip list,
+     * gets the sideload-bypass set or is published plainly «as is» (neither is device-tested as a clone),
+     * or the shim itself is unavailable. Checked before a clone build is provisioned and before it is
+     * leased, so an unsupported clone fails its own build and never the runner's queue. Cheap: it only
+     * checks that the shim file exists (the app page asks for every app), never reads it.
      */
     public function cloneUnsupportedReason(AppArtifact $artifact): ?string
     {
         if ($this->skipped($artifact)) {
             return "Clones are not supported for {$artifact->bundle_identifier}.";
         }
-        if (! $this->enabled() || $this->encoded() === null) {
+        if ($this->hasSideloadBypass($artifact)) {
+            return "Clones are not supported for {$artifact->bundle_identifier} (sideload bypass).";
+        }
+        if ($this->asIs($artifact) && ! $this->asIsWithShim($artifact)) {
+            return "Clones are not supported for {$artifact->bundle_identifier} (published as is).";
+        }
+        if (! $this->enabled()) {
             return "Clones need the compat shim, which is unavailable (clone of {$artifact->bundle_identifier}).";
         }
 
@@ -219,7 +227,8 @@ class CompatShim
         if (($reason = $this->cloneUnsupportedReason($artifact)) !== null) {
             throw new LogicException($reason);
         }
-        $content = $this->encoded();
+        // The file can vanish (a deploy) after the check above: still no clone without the shim.
+        $content = $this->encoded() ?? throw new LogicException("Clones need the compat shim, which is unavailable (clone of {$artifact->bundle_identifier}).");
         $others = array_filter(
             $this->dylibsFor($artifact),
             fn (array $dylib) => $dylib['name'] !== self::NAME && ! in_array($dylib['name'], self::PUSH_RELAY_NAMES, true),

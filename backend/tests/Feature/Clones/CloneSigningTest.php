@@ -292,6 +292,40 @@ it('refuses a clone of an app on the shim skip list', function () {
         ->and(app(CompatShim::class)->dylibsFor($skipped))->toBe([]);
 });
 
+it('refuses a clone of a build published plainly as is, but not of one as is with the shim', function () {
+    $shim = app(CompatShim::class);
+    $plain = AppArtifact::factory()->make(['bundle_identifier' => 'com.asis.app', 'sha256' => str_repeat('a', 64), 'inspection' => ['entitlements' => []]]);
+    $withShim = AppArtifact::factory()->make(['bundle_identifier' => 'com.asis.shim', 'sha256' => str_repeat('b', 64), 'inspection' => ['entitlements' => []]]);
+    $asIs = tempnam(sys_get_temp_dir(), 'asis');
+    $asIsShim = tempnam(sys_get_temp_dir(), 'asisshim');
+    file_put_contents($asIs, str_repeat('a', 64).PHP_EOL);
+    file_put_contents($asIsShim, str_repeat('b', 64).PHP_EOL);
+    config(['storefront.signing.as_is_file' => $asIs, 'storefront.signing.as_is_shim_file' => $asIsShim]);
+
+    expect($shim->cloneUnsupportedReason($plain))->toContain('published as is')
+        ->and(fn () => $shim->dylibsFor($plain, null, true))->toThrow(LogicException::class)
+        ->and($shim->dylibsFor($plain))->toBe([])
+        ->and($shim->cloneUnsupportedReason($withShim))->toBeNull();
+    @unlink($asIs);
+    @unlink($asIsShim);
+});
+
+it('refuses a clone when the shim file vanishes after the check', function () {
+    $shim = app(CompatShim::class);
+    $plain = shimArtifact('com.plain.app', ['aps-environment' => 'production']);
+    expect($shim->cloneUnsupportedReason($plain))->toBeNull();
+    // A fresh instance has not read the file yet; it is gone by the time the dylibs are read.
+    $fresh = new class extends CompatShim
+    {
+        public function enabled(): bool
+        {
+            return true;
+        }
+    };
+    @unlink($this->shimFile);
+    expect(fn () => $fresh->dylibsFor($plain, null, true))->toThrow(LogicException::class, 'compat shim');
+});
+
 it('injects the shim into the extensions of every clone that has one', function () {
     $shim = app(CompatShim::class);
     $extension = ['type' => 'extension', 'path' => 'Payload/A.app/PlugIns/W.appex', 'bundle_identifier' => 'com.plain.app.w', 'entitlements' => []];
@@ -340,7 +374,7 @@ it('gives a VK clone the Face-ID-only dylib, never the full relay', function () 
     @unlink($faceId);
 });
 
-it('keeps the non-relay fixes in a clone: VTBUnmask, AEAntibot, sideload bypass, MAX features and glass', function () {
+it('keeps the non-relay fixes in a clone: VTBUnmask, MAX features and glass; refuses a sideload-bypass clone', function () {
     $shim = app(CompatShim::class);
     $dir = sys_get_temp_dir().'/vtb-'.uniqid();
     mkdir($dir);
@@ -366,8 +400,9 @@ it('keeps the non-relay fixes in a clone: VTBUnmask, AEAntibot, sideload bypass,
     }
     $bypass = shimArtifact('com.bypass.app');
     expect(array_column($shim->dylibsFor($bypass), 'name'))->toBe(CompatShim::SIDELOAD_BYPASS_NAMES)
-        // The clone adds the shim (the bypass set's own fixers do not isolate the keychain), first.
-        ->and(array_column($shim->dylibsFor($bypass, null, true), 'name'))->toBe([CompatShim::NAME, ...CompatShim::SIDELOAD_BYPASS_NAMES]);
+        // Not device-tested as a clone yet: refused, the original unchanged.
+        ->and($shim->cloneUnsupportedReason($bypass))->toContain('sideload bypass')
+        ->and(fn () => $shim->dylibsFor($bypass, null, true))->toThrow(LogicException::class, 'Clones are not supported for com.bypass.app');
 
     array_map('unlink', glob($dir.'/*'));
     rmdir($dir);

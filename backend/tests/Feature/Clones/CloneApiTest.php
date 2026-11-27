@@ -14,6 +14,7 @@ use App\Models\Installation;
 use App\Models\MembershipYear;
 use App\Models\Subscription;
 use App\Services\Apple\AppleDevice;
+use App\Services\Signing\CompatShim;
 use App\Services\Signing\SigningService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Queue;
@@ -393,6 +394,30 @@ it('shows clones_enabled false for apps that cannot be cloned', function () {
     $this->getJson("/api/v1/apps/{$this->catalogApp->public_id}")->assertOk()->assertJsonPath('data.clones_enabled', true);
     config(['storefront.signing.compat_shim.skip_bundle_ids' => ['com.ruappstore.*']]);
     $this->getJson("/api/v1/apps/{$this->catalogApp->public_id}")->assertOk()->assertJsonPath('data.clones_enabled', false);
+});
+
+it('does no clone work on the app page while clones are off', function () {
+    config(['storefront.clones.enabled' => false, 'storefront.clones.devices' => []]);
+    $this->partialMock(CompatShim::class, fn ($mock) => $mock->shouldNotReceive('cloneUnsupportedReason'));
+
+    $this->getJson("/api/v1/apps/{$this->catalogApp->public_id}")->assertOk()->assertJsonPath('data.clones_enabled', false);
+});
+
+it('shows clones_enabled false for sideload-bypass and plain as-is apps', function () {
+    $url = "/api/v1/apps/{$this->catalogApp->public_id}";
+    $this->getJson($url)->assertOk()->assertJsonPath('data.clones_enabled', true);
+
+    config(['storefront.signing.sideload_bypass.bundle_ids' => ['com.ruappstore.vk']]);
+    $this->getJson($url)->assertOk()->assertJsonPath('data.clones_enabled', false);
+    $this->postJson($this->url, ['display_name' => 'VK 2'])->assertStatus(409)->assertJsonPath('error.code', 'CLONE_UNSUPPORTED');
+
+    config(['storefront.signing.sideload_bypass.bundle_ids' => []]);
+    $asIs = tempnam(sys_get_temp_dir(), 'asis');
+    file_put_contents($asIs, strtolower((string) $this->catalogApp->publishedArtifact->sha256).PHP_EOL);
+    config(['storefront.signing.as_is_file' => $asIs]);
+    $this->getJson($url)->assertOk()->assertJsonPath('data.clones_enabled', false);
+    $this->postJson($this->url, ['display_name' => 'VK 2'])->assertStatus(409)->assertJsonPath('error.code', 'CLONE_UNSUPPORTED');
+    @unlink($asIs);
 });
 
 it('refuses an update that changes nothing', function () {
