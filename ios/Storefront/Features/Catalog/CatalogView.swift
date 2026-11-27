@@ -45,7 +45,7 @@ struct CatalogView: View {
             .environment(\.zoomNamespace, zoom)
             .storeDestinations()
             .task(id: CatalogReloadKey(filter: model.filter, user: session.user?.id)) { await model.reload(catalog) }
-            .task { await loadCategories() }
+            .task { await loadCategories(onlyIfEmpty: true) }
             .onChangeCompat(of: router.requestedAppID, initial: true) { id in
                 guard let id else { return }
                 path.append(AppRoute(.loading(id: id), from: AppRoute.link))
@@ -56,8 +56,8 @@ struct CatalogView: View {
                 appearedOnce = true
             }
             .onChangeCompat(of: scenePhase) { phase in
-                // Hidden tabs wait for their own return.
-                if phase == .active, router.selectedTab == .catalog { refreshOnReturn() }
+                // Hidden tabs wait for their own return; the first load is `.task`'s job.
+                if phase == .active, model.lastLoadedAt != nil, router.selectedTab == .catalog { refreshOnReturn() }
             }
         }
     }
@@ -72,7 +72,7 @@ struct CatalogView: View {
                 Text(" ")
             }
         }
-        .font(.rowSubtitle)
+        .font(.meta)
         .foregroundStyle(.secondary)
         .animation(Motion.state, value: model.total)
     }
@@ -266,7 +266,9 @@ struct CatalogAppList: View {
                         .onAppear {
                             Task { await model.loadMore(after: app, catalog) }
                         }
-                    RowSeparator()
+                    if app.id != apps.last?.id {
+                        RowSeparator()
+                    }
                 }
                 footer
             }

@@ -31,7 +31,7 @@ final class CatalogUITests: XCTestCase {
 
         app.staticTexts["Focus Notes"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Об этом приложении"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["Установить Focus Notes"].exists)
+        XCTAssertTrue(app.buttons["Получить Focus Notes"].exists)
     }
 
     @MainActor
@@ -69,7 +69,7 @@ final class CatalogUITests: XCTestCase {
     func testOfflineShowsRetry() {
         let app = launch("offline")
 
-        XCTAssertTrue(app.staticTexts["Нет подключения"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Нет сети"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Повторить"].exists)
     }
 
@@ -84,7 +84,7 @@ final class CatalogUITests: XCTestCase {
     func testServerErrorShowsRequestId() {
         let app = launch("error")
 
-        XCTAssertTrue(app.staticTexts["Что-то пошло не так"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Не получилось загрузить"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "mock-error")).firstMatch.exists)
     }
 

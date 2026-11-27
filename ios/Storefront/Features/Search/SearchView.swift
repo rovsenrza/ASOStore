@@ -80,8 +80,8 @@ struct SearchView: View {
                 appearedOnce = true
             }
             .onChangeCompat(of: scenePhase) { phase in
-                // Hidden tabs wait for their own return.
-                if phase == .active, router.selectedTab == .search { refreshOnReturn() }
+                // Hidden tabs wait for their own return; the first load is `.task`'s job.
+                if phase == .active, updated.lastLoadedAt != nil, router.selectedTab == .search { refreshOnReturn() }
             }
             .environment(\.zoomNamespace, zoom)
             .storeDestinations()
@@ -153,7 +153,14 @@ struct SearchView: View {
         Task {
             async let first: Void = updated.refreshIfStale(catalog)
             async let second: Void = newest.refreshIfStale(catalog)
-            if model.term != nil { await results.refreshIfStale(catalog) }
+            if let term = model.term {
+                // Results that answer an older term are searched again, not refreshed.
+                if results.filter.search != term {
+                    await model.search(catalog, into: results)
+                } else {
+                    await results.refreshIfStale(catalog)
+                }
+            }
             _ = await (first, second)
         }
     }

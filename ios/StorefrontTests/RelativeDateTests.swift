@@ -14,10 +14,10 @@ struct RelativeDateTests {
     }
 
     @Test(arguments: [
-        (0, "сегодня"), (1, "вчера"), (2, "2 дн. назад"), (6, "6 дн. назад"),
-        (7, "1 нед. назад"), (13, "1 нед. назад"), (14, "2 нед. назад"), (29, "4 нед. назад"),
-        (30, "1 мес. назад"), (59, "1 мес. назад"), (60, "2 мес. назад"), (150, "5 мес. назад"),
-        (364, "11 мес. назад"), (365, "больше года назад"), (1_000, "больше года назад"),
+        (0, "сегодня"), (1, "вчера"), (2, "2\u{00A0}дн.\u{00A0}назад"), (6, "6\u{00A0}дн.\u{00A0}назад"),
+        (7, "1\u{00A0}нед.\u{00A0}назад"), (13, "1\u{00A0}нед.\u{00A0}назад"), (14, "2\u{00A0}нед.\u{00A0}назад"), (29, "4\u{00A0}нед.\u{00A0}назад"),
+        (30, "1\u{00A0}мес.\u{00A0}назад"), (59, "1\u{00A0}мес.\u{00A0}назад"), (60, "2\u{00A0}мес.\u{00A0}назад"), (150, "5\u{00A0}мес.\u{00A0}назад"),
+        (364, "11\u{00A0}мес.\u{00A0}назад"), (365, "больше\u{00A0}года\u{00A0}назад"), (1_000, "больше\u{00A0}года\u{00A0}назад"),
     ])
     func wording(days: Int, expected: String) {
         #expect(short(daysAgo: days) == expected)
@@ -56,15 +56,15 @@ struct RelativeDateTests {
 
     @Test func updatedMetaSaysVersionAndAge() {
         let twoDaysAgo = Self.calendar.date(byAdding: .day, value: -2, to: Self.now)!
-        #expect(AppRowMeta.updated.line(for: app(version: "3.4.0", updatedAt: twoDaysAgo), now: Self.now) == "Версия 3.4.0 · обновлено 2 дн. назад")
+        #expect(AppRowMeta.updated.line(for: app(version: "3.4.0", updatedAt: twoDaysAgo), now: Self.now) == "Версия 3.4.0 · обновлено\u{00A0}2\u{00A0}дн.\u{00A0}назад")
         #expect(AppRowMeta.updated.line(for: app(version: "3.4.0"), now: Self.now) == "Версия 3.4.0")
-        #expect(AppRowMeta.updated.line(for: app(updatedAt: twoDaysAgo), now: Self.now) == "Обновлено 2 дн. назад")
+        #expect(AppRowMeta.updated.line(for: app(updatedAt: twoDaysAgo), now: Self.now) == "Обновлено\u{00A0}2\u{00A0}дн.\u{00A0}назад")
         #expect(AppRowMeta.updated.line(for: app(), now: Self.now) == nil)
     }
 
     @Test func addedMetaSaysWhenTheListingAppeared() {
         let fiveDaysAgo = Self.calendar.date(byAdding: .day, value: -5, to: Self.now)!
-        #expect(AppRowMeta.added.line(for: app(addedAt: fiveDaysAgo), now: Self.now) == "Добавлено 5 дн. назад")
+        #expect(AppRowMeta.added.line(for: app(addedAt: fiveDaysAgo), now: Self.now) == "Добавлено\u{00A0}5\u{00A0}дн.\u{00A0}назад")
         #expect(AppRowMeta.added.line(for: app(), now: Self.now) == nil)
     }
 
