@@ -49,19 +49,42 @@ actor APIClient {
         try await send(method: "GET", path: path, query: query, body: nil)
     }
 
+    /// The header that makes a retried write safe: the server replays its first answer to a key.
+    /// One fresh key per user action; never reuse one after a failure.
+    nonisolated static let idempotencyHeader = "Idempotency-Key"
+
     func post<Payload: Decodable & Sendable>(
         _ path: String,
         body: some Encodable & Sendable,
+        idempotencyKey: String? = nil,
         as type: Payload.Type = Payload.self
     ) async throws -> APIResponse<Payload> {
-        try await send(method: "POST", path: path, query: [], body: try encoder.encode(body))
+        try await send(method: "POST", path: path, query: [], body: try encoder.encode(body), headers: Self.headers(idempotencyKey: idempotencyKey))
     }
 
     func post<Payload: Decodable & Sendable>(
         _ path: String,
+        idempotencyKey: String? = nil,
         as type: Payload.Type = Payload.self
     ) async throws -> APIResponse<Payload> {
-        try await send(method: "POST", path: path, query: [], body: nil)
+        try await send(method: "POST", path: path, query: [], body: nil, headers: Self.headers(idempotencyKey: idempotencyKey))
+    }
+
+    /// A `multipart/form-data` POST (fields and file uploads). A PATCH with files goes this way too,
+    /// with the form field `_method=PATCH`: PHP parses multipart bodies of POST requests only.
+    func post<Payload: Decodable & Sendable>(
+        _ path: String,
+        form: MultipartForm,
+        idempotencyKey: String? = nil,
+        as type: Payload.Type = Payload.self
+    ) async throws -> APIResponse<Payload> {
+        let boundary = MultipartForm.makeBoundary()
+        return try await send(
+            method: "POST", path: path, query: [], body: form.body(boundary: boundary),
+            contentType: MultipartForm.contentType(boundary: boundary),
+            headers: Self.headers(idempotencyKey: idempotencyKey),
+            timeout: 60
+        )
     }
 
     /// Raw bytes (an upload chunk), with extra headers and a longer timeout for slow uplinks.
@@ -87,9 +110,14 @@ actor APIClient {
 
     func delete<Payload: Decodable & Sendable>(
         _ path: String,
+        idempotencyKey: String? = nil,
         as type: Payload.Type = Payload.self
     ) async throws -> APIResponse<Payload> {
-        try await send(method: "DELETE", path: path, query: [], body: nil)
+        try await send(method: "DELETE", path: path, query: [], body: nil, headers: Self.headers(idempotencyKey: idempotencyKey))
+    }
+
+    private static func headers(idempotencyKey: String?) -> [String: String] {
+        idempotencyKey.map { [idempotencyHeader: $0] } ?? [:]
     }
 
     private func send<Payload: Decodable & Sendable>(
@@ -155,6 +183,10 @@ actor APIClient {
         let responseID = response.value(forHTTPHeaderField: "X-Request-Id") ?? requestID
 
         if (200..<300).contains(response.statusCode) {
+            // 204 No Content (`DELETE /clones/{id}`): no envelope to decode.
+            if let empty = NoContent() as? Payload, response.statusCode == 204 || data.isEmpty {
+                return APIResponse(data: empty, meta: APIMeta(requestId: responseID, pagination: nil))
+            }
             do {
                 let envelope = try decoder.decode(APIEnvelope<Payload>.self, from: data)
                 return APIResponse(data: envelope.data, meta: envelope.meta)

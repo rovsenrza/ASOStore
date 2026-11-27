@@ -61,5 +61,5 @@ nonisolated struct ClaimRedeemRequest: Encodable, Sendable {
     let deviceName: String
 }
 
-/// For responses whose `data` is null.
+/// For responses whose `data` is null, and for 204 No Content.
 nonisolated struct NoContent: Decodable, Sendable {}
