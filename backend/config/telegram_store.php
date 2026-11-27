@@ -21,6 +21,20 @@ return [
         'paypal' => env('TELEGRAM_STORE_PAYPAL_URL'),
     ],
 
+    // Telegram Stars (XTR): the price in Stars is worked out from the ruble price so that what
+    // Fragment pays out for them (usd_per_star, Telegram's developer rate) still brings the full
+    // ruble price after margin_percent for the TON → ruble exchange and the 21-day hold.
+    // The buyer pays the Stars' own markup. usd_rub is only the fallback for the CBR daily rate.
+    'stars' => [
+        'enabled' => filter_var(env('TELEGRAM_STORE_STARS', true), FILTER_VALIDATE_BOOL),
+        'usd_per_star' => (float) env('TELEGRAM_STORE_STARS_USD', 0.013),
+        'usd_rub' => (float) env('TELEGRAM_STORE_STARS_USD_RUB', 82),
+        'margin_percent' => (float) env('TELEGRAM_STORE_STARS_MARGIN', 7),
+        'round_to' => (int) env('TELEGRAM_STORE_STARS_ROUND', 10),
+        // Fixed rubles per Star, net; when set, the exchange rate above is not looked up.
+        'rub_per_star' => env('TELEGRAM_STORE_STARS_RUB_PER_STAR') !== null ? (float) env('TELEGRAM_STORE_STARS_RUB_PER_STAR') : null,
+    ],
+
     'order_ttl_minutes' => (int) env('TELEGRAM_STORE_ORDER_TTL_MINUTES', 30),
     'display_timezone' => env('TELEGRAM_STORE_TIMEZONE', 'Europe/Moscow'),
 

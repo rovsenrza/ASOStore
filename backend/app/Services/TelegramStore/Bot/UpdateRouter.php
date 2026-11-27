@@ -3,7 +3,9 @@
 namespace App\Services\TelegramStore\Bot;
 
 use App\Services\TelegramStore\CustomerService;
+use App\Services\TelegramStore\Payments\StarsPayments;
 use App\Services\TelegramStore\StoreSettings;
+use App\Services\TelegramStore\TelegramApi;
 use App\Services\TelegramStore\TelegramApiException;
 
 /**
@@ -33,6 +35,8 @@ class UpdateRouter
                 $this->callback($update['callback_query']);
             } elseif (isset($update['widget_query'])) {
                 $this->widget($update['widget_query']);
+            } elseif (isset($update['pre_checkout_query'])) {
+                app(StarsPayments::class)->preCheckout($update['pre_checkout_query']);
             }
         } catch (TelegramApiException $exception) {
             if (! $exception->isUnreachable()) {
@@ -47,6 +51,12 @@ class UpdateRouter
     {
         $chat = $message['chat'] ?? [];
         if (($chat['type'] ?? '') !== 'private' || empty($message['from']['id']) || ($message['from']['is_bot'] ?? false)) {
+            return;
+        }
+        // A Stars charge went through: it completes the order, it is not something the buyer typed.
+        if (isset($message['successful_payment'])) {
+            app(StarsPayments::class)->paid($message);
+
             return;
         }
         $text = trim((string) ($message['text'] ?? ''));
@@ -111,9 +121,9 @@ class UpdateRouter
         }
     }
 
-    private function api(): \App\Services\TelegramStore\TelegramApi
+    private function api(): TelegramApi
     {
-        return app(\App\Services\TelegramStore\TelegramApi::class);
+        return app(TelegramApi::class);
     }
 
     /** @param array<string, mixed> $callback */

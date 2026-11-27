@@ -2,13 +2,16 @@
 
 namespace App\Services\TelegramStore\Bot;
 
+use App\Models\Device;
 use App\Models\DeviceRegistration;
 use App\Models\Subscription;
 use App\Models\TelegramStoreCustomer;
 use App\Models\TelegramStoreOrder;
 use App\Models\User;
+use App\Services\Devices\CustomerDevices;
 use App\Services\InstantCerts\InstantCertificates;
 use App\Services\TelegramStore\OrderService;
+use App\Services\TelegramStore\Payments\StarsPayments;
 use App\Services\TelegramStore\RenewalAccounts;
 use App\Services\TelegramStore\StoreSettings;
 use App\Services\TelegramStore\TelegramApi;
@@ -227,9 +230,9 @@ class Widgets
 
         $accounts = $this->accounts->for($customer)->take(3);
         // Access is paid per iPhone: the customer extends one of their iPhones (all known accounts).
-        $devices = \App\Models\Device::query()->whereIn('user_id', $accounts->pluck('id'))
+        $devices = Device::query()->whereIn('user_id', $accounts->pluck('id'))
             ->with('activeSubscription')->orderByRaw('udid_hash IS NULL')->orderBy('id')->limit(6)->get();
-        $first = $devices->first(fn (\App\Models\Device $device) => $device->activeSubscription !== null) ?? $devices->first();
+        $first = $devices->first(fn (Device $device) => $device->activeSubscription !== null) ?? $devices->first();
         $end = $first?->activeSubscription?->ends_at;
         $unused = $this->orders->unusedCodes($customer)->first();
 
@@ -243,10 +246,10 @@ class Widgets
                 default => 'закончилась',
             },
             'on' => $first?->activeSubscription !== null ? 1 : null,
-            'a' => $devices->map(fn (\App\Models\Device $device) => [
+            'a' => $devices->map(fn (Device $device) => [
                 $device->public_id,
                 $device->isEnrolled()
-                    ? (\App\Services\Devices\CustomerDevices::model($device->product) ?? 'iPhone').' ··'.$device->udid_hint
+                    ? (CustomerDevices::model($device->product) ?? 'iPhone').' ··'.$device->udid_hint
                     : 'Новый iPhone',
                 $this->deviceAccess($device),
             ])->values()->all(),
@@ -288,7 +291,8 @@ class Widgets
             's' => now((string) config('telegram_store.display_timezone', 'Europe/Moscow'))->format('H:i'),
             'd' => $days,
             'u' => $days === 1 ? 'Выручка сегодня' : "Выручка за {$days} дней",
-            'rv' => Format::rub((int) (clone $paid)->sum('amount_due_rub')),
+            'rv' => Format::rub((int) (clone $paid)->where(fn ($q) => $q->whereNull('payment_provider')->orWhere('payment_provider', '!=', StarsPayments::PROVIDER))->sum('amount_due_rub'))
+                .(($stars = (int) (clone $paid)->where('payment_provider', StarsPayments::PROVIDER)->sum('payment_amount_stars')) > 0 ? ' + '.number_format($stars, 0, ',', ' ').' ⭐' : ''),
             'pc' => $count.' '.Format::plural($count, 'покупка', 'покупки', 'покупок').' · '.$newUsers.' '.Format::plural($newUsers, 'новый', 'новых', 'новых').' в боте',
             'k' => [
                 ['на проверке', (string) $reviews, $reviews > 0 ? 1 : 0, 'adm:reviews'],
@@ -348,7 +352,7 @@ class Widgets
         return str_contains($text, '₽') || preg_match('/^(💳|✅|🛍|⚡|🛡|📲|🔑)/u', $text) === 1;
     }
 
-    private function deviceAccess(\App\Models\Device $device): string
+    private function deviceAccess(Device $device): string
     {
         $active = $device->activeSubscription;
         if ($active && $active->ends_at === null) {

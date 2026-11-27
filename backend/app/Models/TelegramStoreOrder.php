@@ -22,6 +22,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $payment_reference
  * @property string|null $payment_url
  * @property int|null $payment_amount_rub
+ * @property int|null $payment_amount_stars
  * @property Carbon|null $payment_expires_at
  * @property int $price_rub
  * @property int $discount_rub
@@ -66,6 +67,7 @@ class TelegramStoreOrder extends Model
             'user_id' => 'integer',
             'renew_user_id' => 'integer',
             'payment_amount_rub' => 'integer',
+            'payment_amount_stars' => 'integer',
             'expires_at' => 'datetime',
             'paid_at' => 'datetime',
             'payment_expires_at' => 'datetime',

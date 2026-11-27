@@ -46,7 +46,7 @@ class TelegramApi
         return $this->call('getUpdates', [
             'offset' => $offset,
             'timeout' => $timeout,
-            'allowed_updates' => ['message', 'callback_query', 'widget_query'],
+            'allowed_updates' => ['message', 'callback_query', 'widget_query', 'pre_checkout_query'],
         ], $timeout + 10) ?? [];
     }
 

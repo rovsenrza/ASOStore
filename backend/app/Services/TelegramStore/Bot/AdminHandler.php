@@ -13,6 +13,7 @@ use App\Services\TelegramStore\OrderFulfillment;
 use App\Services\TelegramStore\OrderService;
 use App\Services\TelegramStore\Payments\GatewayResolver;
 use App\Services\TelegramStore\Payments\PlategaClient;
+use App\Services\TelegramStore\Payments\StarsPayments;
 use App\Services\TelegramStore\PromoService;
 use App\Services\TelegramStore\StoreSettings;
 use App\Services\TelegramStore\TelegramApi;
@@ -149,7 +150,8 @@ class AdminHandler
         $text = ($notice ? e($notice)."\n\n" : '')
             ."<b>🛠 Админ-панель</b>\n"
             ."Режим оплаты: {$mode}\n\n"
-            .'<b>Сегодня:</b> '.(clone $paidToday)->count().' покупок · '.Format::rub((int) (clone $paidToday)->sum('amount_due_rub'))
+            .'<b>Сегодня:</b> '.(clone $paidToday)->count().' покупок · '.Format::rub((int) (clone $paidToday)->where(fn ($q) => $q->whereNull('payment_provider')->orWhere('payment_provider', '!=', StarsPayments::PROVIDER))->sum('amount_due_rub'))
+            .' + '.(int) (clone $paidToday)->where('payment_provider', StarsPayments::PROVIDER)->sum('payment_amount_stars').' ⭐'
             .' · '.TelegramStoreCustomer::query()->where('created_at', '>=', $today)->count()." новых\n"
             ."<b>На проверке:</b> {$reviews}\n\n"
             .'Команды: /paid ID · /user ID или @username · /promo … · /cancel';
@@ -189,6 +191,7 @@ class AdminHandler
             "🧾 Заказов создано: {$created}",
             "✅ Оплачено: {$paidCount} · конверсия {$conversion}%",
             '💰 Выручка: <b>'.Format::rub((int) (clone $real)->sum('amount_due_rub')).'</b> + балансом '.Format::rub((int) (clone $real)->sum('balance_used_rub')),
+            ...$this->revenueByMoney($real),
             '📦 '.implode(' · ', $plans),
             '🎟 По промокодам: '.(clone $real)->whereNotNull('promo_code_id')->count().' оплат · скидки '.Format::rub((int) (clone $real)->sum('discount_rub')),
             '💸 Реферальных бонусов: '.Format::rub($bonuses),
@@ -207,6 +210,25 @@ class AdminHandler
         }
 
         return new Screen(implode("\n", $lines), [$periods, [Screen::button('‹ Панель', 'adm:panel')]]);
+    }
+
+    /**
+     * Revenue split by what the money came in: rubles (card, SBP, manual) and Telegram Stars.
+     *
+     * @return list<string>
+     */
+    private function revenueByMoney(Builder $real): array
+    {
+        $stars = (clone $real)->where('payment_provider', StarsPayments::PROVIDER);
+        $cash = (clone $real)->where('amount_due_rub', '>', 0)
+            ->where(fn ($q) => $q->whereNull('payment_provider')->orWhere('payment_provider', '!=', StarsPayments::PROVIDER));
+        $starsCount = (clone $stars)->count();
+
+        return [
+            '   💳 Карта/СБП: '.(clone $cash)->count().' · <b>'.Format::rub((int) (clone $cash)->sum('amount_due_rub')).'</b>',
+            '   ⭐ Stars: '.$starsCount.' · <b>'.number_format((int) (clone $stars)->sum('payment_amount_stars'), 0, ',', ' ').' ⭐</b>'
+                .($starsCount > 0 ? ' (≈ '.Format::rub((int) (clone $stars)->sum('amount_due_rub')).')' : ''),
+        ];
     }
 
     private function reviews(): Screen

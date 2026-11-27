@@ -2,18 +2,23 @@
 
 namespace App\Services\TelegramStore\Bot;
 
+use App\Models\Device;
 use App\Models\Subscription;
 use App\Models\TelegramStoreCustomer;
 use App\Models\TelegramStoreOrder;
 use App\Models\TelegramStorePromoCode;
 use App\Models\User;
+use App\Services\Devices\CustomerDevices;
+use App\Services\TelegramStore\AccountLinker;
+use App\Services\TelegramStore\ExpiryReminders;
 use App\Services\TelegramStore\OrderService;
 use App\Services\TelegramStore\Payments\Checkout;
 use App\Services\TelegramStore\Payments\GatewayResolver;
-use App\Services\TelegramStore\AccountLinker;
+use App\Services\TelegramStore\Payments\StarsPayments;
 use App\Services\TelegramStore\RenewalAccounts;
 use App\Services\TelegramStore\StoreSettings;
 use App\Services\TelegramStore\TelegramApi;
+use Illuminate\Support\Carbon;
 
 /**
  * Every customer-facing text lives here, so the sales copy can be tuned in one place.
@@ -231,14 +236,14 @@ class CustomerScreens
      * An iPhone's term is ending (or has ended): one tap to extend that iPhone, the 3-month plan
      * first. With $promo (the come-back offer) the discount is already applied to the order.
      */
-    public function expiryReminder(\App\Models\Device $device, \Illuminate\Support\Carbon $endsAt, string $stage, ?TelegramStorePromoCode $promo = null): Screen
+    public function expiryReminder(Device $device, Carbon $endsAt, string $stage, ?TelegramStorePromoCode $promo = null): Screen
     {
         $account = $device->user;
         $days = (int) now()->startOfDay()->diffInDays($endsAt->copy()->startOfDay(), false);
         $title = match ($stage) {
-            \App\Services\TelegramStore\ExpiryReminders::SOON => '⏰ <b>Подписка заканчивается через '.Format::days(max(2, $days)).'</b>',
-            \App\Services\TelegramStore\ExpiryReminders::LAST => $days <= 0 ? '⏰ <b>Подписка заканчивается сегодня</b>' : '⏰ <b>Подписка заканчивается завтра</b>',
-            \App\Services\TelegramStore\ExpiryReminders::ENDED => '⌛ <b>Подписка закончилась</b>',
+            ExpiryReminders::SOON => '⏰ <b>Подписка заканчивается через '.Format::days(max(2, $days)).'</b>',
+            ExpiryReminders::LAST => $days <= 0 ? '⏰ <b>Подписка заканчивается сегодня</b>' : '⏰ <b>Подписка заканчивается завтра</b>',
+            ExpiryReminders::ENDED => '⌛ <b>Подписка закончилась</b>',
             default => '🎁 <b>Возвращайтесь со скидкой '.e((string) $promo?->label()).'</b>',
         };
         $lines = [
@@ -267,7 +272,7 @@ class CustomerScreens
      *
      * @return list<list<array<string, string>>>
      */
-    private function devicePlanRows(\App\Models\Device $device): array
+    private function devicePlanRows(Device $device): array
     {
         $plans = $this->settings->plans();
         $first = isset($plans['month3']) ? ['month3' => $plans['month3']] : [];
@@ -302,7 +307,7 @@ class CustomerScreens
     public function applyTarget(TelegramStoreOrder $order, User $account): Screen
     {
         $rows = $account->devices()->with('activeSubscription')->orderByRaw('udid_hash IS NULL')->orderBy('id')->get()
-            ->map(fn (\App\Models\Device $device) => [Screen::button(
+            ->map(fn (Device $device) => [Screen::button(
                 '🔄 Продлить '.$this->deviceName($device).' · '.$this->deviceAccess($device),
                 "apd:{$order->public_id}:{$device->public_id}",
             )])->all();
@@ -438,11 +443,11 @@ class CustomerScreens
      * The terms for extending one iPhone of the account (access is paid per iPhone). With
      * several iPhones and none chosen yet, asks which one first.
      */
-    public function renewPlans(TelegramStoreCustomer $customer, User $account, ?\App\Models\Device $device = null): Screen
+    public function renewPlans(TelegramStoreCustomer $customer, User $account, ?Device $device = null): Screen
     {
         $devices = $account->devices()->with('activeSubscription')->orderByRaw('udid_hash IS NULL')->orderBy('id')->get();
         if ($device === null && $devices->count() > 1) {
-            $rows = $devices->map(fn (\App\Models\Device $item) => [Screen::button(
+            $rows = $devices->map(fn (Device $item) => [Screen::button(
                 '📱 '.$this->deviceName($item).' · '.$this->deviceAccess($item),
                 'rnd:'.$item->public_id,
             )])->all();
@@ -452,7 +457,7 @@ class CustomerScreens
             return new Screen(
                 "<b>🔄 Продление подписки</b>\n\n"
                 .'Аккаунт: <b>'.e(RenewalAccounts::maskEmail($account->email))."</b>\n\n"
-                ."У каждого iPhone своя подписка. Какой iPhone продлить? 👇",
+                .'У каждого iPhone своя подписка. Какой iPhone продлить? 👇',
                 $rows,
             );
         }
@@ -484,15 +489,15 @@ class CustomerScreens
     }
 
     /** «iPhone 16 Pro ••801C», or «Новый iPhone» for one paid but not connected yet. */
-    private function deviceName(\App\Models\Device $device): string
+    private function deviceName(Device $device): string
     {
         return $device->isEnrolled()
-            ? (\App\Services\Devices\CustomerDevices::model($device->product) ?? 'iPhone').' ••'.$device->udid_hint
+            ? (CustomerDevices::model($device->product) ?? 'iPhone').' ••'.$device->udid_hint
             : 'Новый iPhone (не подключён)';
     }
 
     /** «активна до 04.12.2026», «бессрочно» or «закончилась 01.11.2026» for one iPhone. */
-    private function deviceAccess(\App\Models\Device $device): string
+    private function deviceAccess(Device $device): string
     {
         $active = $device->activeSubscription;
         if ($active && $active->ends_at === null) {
@@ -517,7 +522,7 @@ class CustomerScreens
                 ."Заказ #{$order->shortReference()} · {$this->planName($order)}\n"
                 .'Аккаунт: '.e(RenewalAccounts::maskEmail(($account ?? $order->renewUser)?->email))."\n"
                 ."Доступ для него действует {$until}.\n\n"
-                ."<b>Подключите его:</b> на новом iPhone откройте ruappstore.com в Safari, войдите в этот аккаунт и нажмите «Подключить iPhone» в разделе «Мои устройства».",
+                .'<b>Подключите его:</b> на новом iPhone откройте ruappstore.com в Safari, войдите в этот аккаунт и нажмите «Подключить iPhone» в разделе «Мои устройства».',
                 [[Screen::link('📱 Мои устройства', rtrim((string) config('app.url'), '/').'/devices.html')], [Screen::button('‹ Меню', 'menu')]],
             );
         }
@@ -526,7 +531,7 @@ class CustomerScreens
             "✅ <b>Подписка продлена!</b>\n\n"
             ."Заказ #{$order->shortReference()} · {$this->planName($order)}\n"
             .'Аккаунт: '.e(RenewalAccounts::maskEmail(($account ?? $order->renewUser)?->email))."\n"
-            .($device?->isEnrolled() ? 'iPhone: '.e(\App\Services\Devices\CustomerDevices::model($device->product) ?? 'iPhone').' ••'.e((string) $device->udid_hint)."\n" : '')
+            .($device?->isEnrolled() ? 'iPhone: '.e(CustomerDevices::model($device->product) ?? 'iPhone').' ••'.e((string) $device->udid_hint)."\n" : '')
             ."Подписка действует {$until}.\n\n"
             .'Код вводить не нужно, откройте Ru App Store на iPhone.',
             $rows,
@@ -549,7 +554,7 @@ class CustomerScreens
             }
         } elseif ($order->isRenewal()) {
             $device = $order->renewDevice;
-            array_splice($lines, 2, 0, ['🔄 Продление '.($device ? e(\App\Services\Devices\CustomerDevices::model($device->product) ?? 'iPhone').' ••'.e((string) $device->udid_hint).' · ' : 'аккаунта ').e(RenewalAccounts::maskEmail($order->renewUser?->email))]);
+            array_splice($lines, 2, 0, ['🔄 Продление '.($device ? e(CustomerDevices::model($device->product) ?? 'iPhone').' ••'.e((string) $device->udid_hint).' · ' : 'аккаунта ').e(RenewalAccounts::maskEmail($order->renewUser?->email))]);
         } elseif (OrderService::isInstant($order)) {
             array_splice($lines, 3, 0, ['Регистрация: ⚡ мгновенная']);
         }
@@ -575,6 +580,11 @@ class CustomerScreens
         $methods = $this->gateways->current()->methods($customer->telegram_user_id);
         foreach ($methods as $method => $label) {
             $rows[] = [Screen::button($label, "pay:{$method}:{$order->public_id}")];
+        }
+        if (! $order->isWeb() && $order->amount_due_rub > 0 && StarsPayments::offered()) {
+            $stars = app(StarsPayments::class)->quote($order);
+            $rows[] = [Screen::button("⭐ Telegram Stars — {$stars} ⭐", 'pay:'.StarsPayments::METHOD.':'.$order->public_id)];
+            $methods[StarsPayments::METHOD] = 'stars';
         }
         if ($methods === []) {
             $lines[] = '';
@@ -631,6 +641,26 @@ class CustomerScreens
                 [Screen::link('Перейти к оплате →', (string) $checkout->url)],
                 [Screen::button('✅ Я оплатил', 'paid:'.$order->public_id)],
                 $back,
+            ],
+        );
+    }
+
+    /** The Stars invoice for the order: Telegram's own payment sheet, the code comes by itself. */
+    public function starsCheckout(TelegramStoreOrder $order, string $invoiceUrl): Screen
+    {
+        $stars = (int) $order->payment_amount_stars;
+
+        return new Screen(
+            "<b>⭐ Оплата звёздами · заказ #{$order->shortReference()}</b>\n\n"
+            ."Сумма: <b>{$stars} ⭐</b>\n\n"
+            ."Нажмите «Оплатить» — откроется оплата Telegram Stars. Звёзд не хватает? Их можно докупить прямо в окне оплаты.\n\n"
+            .($order->isRenewal()
+                ? 'Подписка продлится сразу после оплаты.'
+                : 'Код активации придёт в этот чат сразу после оплаты.'),
+            [
+                [Screen::link("⭐ Оплатить {$stars} ⭐", $invoiceUrl)],
+                $this->legalRow(),
+                [Screen::button('‹ Другой способ', 'order:'.$order->public_id)],
             ],
         );
     }
@@ -743,7 +773,7 @@ class CustomerScreens
             $lines[] = 'Последняя покупка: '.$this->planName($lastPaid).', '.Format::date($lastPaid->paid_at);
         }
         // Each iPhone of the customer's accounts with its own access (paid per iPhone).
-        $devices = \App\Models\Device::query()->whereIn('user_id', $this->accounts->for($customer)->pluck('id'))
+        $devices = Device::query()->whereIn('user_id', $this->accounts->for($customer)->pluck('id'))
             ->with('activeSubscription')->orderByRaw('udid_hash IS NULL')->orderBy('id')->limit(5)->get();
         if ($devices->isNotEmpty()) {
             $lines[] = '';
@@ -752,7 +782,7 @@ class CustomerScreens
                 $end = $device->accessEndsAt();
                 $active = $device->activeSubscription !== null;
                 $lines[] = ($active ? '🟢 ' : '🔴 ')
-                    .($device->isEnrolled() ? e(\App\Services\Devices\CustomerDevices::model($device->product) ?? 'iPhone').' ••'.e((string) $device->udid_hint) : 'Новый iPhone (ждёт подключения)')
+                    .($device->isEnrolled() ? e(CustomerDevices::model($device->product) ?? 'iPhone').' ••'.e((string) $device->udid_hint) : 'Новый iPhone (ждёт подключения)')
                     .' · '.($active && $device->activeSubscription->ends_at === null ? 'бессрочно' : ($end ? ($active ? 'до ' : 'закончилась ').Format::date($end) : 'не оплачен'));
             }
         }

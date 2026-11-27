@@ -2,8 +2,10 @@
 
 namespace App\Services\TelegramStore\Bot;
 
+use App\Models\Device;
 use App\Models\TelegramStoreOrder;
 use App\Models\User;
+use App\Services\Devices\DeviceSlots;
 use App\Services\InstantCerts\InstantCertificates;
 use App\Services\TelegramStore\AccountLinker;
 use App\Services\TelegramStore\CompletedOrder;
@@ -12,6 +14,7 @@ use App\Services\TelegramStore\Payments\GatewayResolver;
 use App\Services\TelegramStore\Payments\MockGateway;
 use App\Services\TelegramStore\Payments\PlategaException;
 use App\Services\TelegramStore\Payments\PlategaPayments;
+use App\Services\TelegramStore\Payments\StarsPayments;
 use App\Services\TelegramStore\PromoService;
 use App\Services\TelegramStore\RenewalAccounts;
 use App\Services\TelegramStore\StoreSettings;
@@ -240,7 +243,7 @@ class CustomerHandler
         // …onto this iPhone of a known account (apd), or onto a new iPhone of it (apn).
         if (preg_match('/^(apd|apn):'.self::ORDER.':(\w+)$/', $data, $match)) {
             $order = $this->unusedOrder($ctx, $match[2]);
-            $device = $match[1] === 'apd' ? \App\Models\Device::query()->where('public_id', $match[3])->first() : null;
+            $device = $match[1] === 'apd' ? Device::query()->where('public_id', $match[3])->first() : null;
             $account = $match[1] === 'apd'
                 ? ($device ? $this->accounts->for($customer)->first(fn (User $user) => $user->id === $device->user_id) : null)
                 : $this->accounts->find($customer, $match[3]);
@@ -272,8 +275,8 @@ class CustomerHandler
 
                 return;
             }
-            if ($account->devices()->count() >= \App\Services\Devices\DeviceSlots::limit()) {
-                $this->messenger->answer($ctx, 'В аккаунте уже '.\App\Services\Devices\DeviceSlots::limit().' устройств — больше добавить нельзя.', true);
+            if ($account->devices()->count() >= DeviceSlots::limit()) {
+                $this->messenger->answer($ctx, 'В аккаунте уже '.DeviceSlots::limit().' устройств — больше добавить нельзя.', true);
 
                 return;
             }
@@ -310,7 +313,7 @@ class CustomerHandler
 
         // Which iPhone of a known account to extend: its terms.
         if (preg_match('/^rnd:([0-9a-z]{26})$/', $data, $match)) {
-            $device = \App\Models\Device::query()->where('public_id', $match[1])->first();
+            $device = Device::query()->where('public_id', $match[1])->first();
             $account = $device ? $this->accounts->for($customer)->first(fn (User $user) => $user->id === $device->user_id) : null;
             $this->messenger->answer($ctx, $account ? null : 'Это устройство больше недоступно.', ! $account);
             $this->messenger->show($ctx, $account ? $this->screens->renewPlans($customer, $account, $device) : $this->screens->renew($customer));
@@ -320,7 +323,7 @@ class CustomerHandler
 
         // One iPhone of a known account: extend that iPhone (access is paid per iPhone).
         if (preg_match('/^rnv:(\w+):([0-9a-z]{26})$/', $data, $match)) {
-            $device = \App\Models\Device::query()->where('public_id', $match[2])->first();
+            $device = Device::query()->where('public_id', $match[2])->first();
             $account = $device ? $this->accounts->for($customer)->first(fn (User $user) => $user->id === $device->user_id) : null;
             if (! $account || $this->planMissing($match[1])) {
                 $this->messenger->answer($ctx, 'Этот вариант больше недоступен.', true);
@@ -375,8 +378,8 @@ class CustomerHandler
 
                 return;
             }
-            if ($account && $account->devices()->count() >= \App\Services\Devices\DeviceSlots::limit()) {
-                $this->messenger->answer($ctx, 'В аккаунте уже '.\App\Services\Devices\DeviceSlots::limit().' устройств — больше добавить нельзя.', true);
+            if ($account && $account->devices()->count() >= DeviceSlots::limit()) {
+                $this->messenger->answer($ctx, 'В аккаунте уже '.DeviceSlots::limit().' устройств — больше добавить нельзя.', true);
 
                 return;
             }
@@ -445,7 +448,7 @@ class CustomerHandler
     }
 
     /** Opens an order for the plan (a remembered promo code applies) and shows how to pay it. */
-    private function startOrder(Context $ctx, string $planKey, ?User $renewFor = null, string $registration = OrderService::STANDARD, ?\App\Models\Device $device = null, bool $addDevice = false): void
+    private function startOrder(Context $ctx, string $planKey, ?User $renewFor = null, string $registration = OrderService::STANDARD, ?Device $device = null, bool $addDevice = false): void
     {
         if ($this->planMissing($planKey)) {
             $this->messenger->show($ctx, $this->screens->plans($ctx->customer, $this->promos->remembered($ctx->userId())));
@@ -597,7 +600,7 @@ class CustomerHandler
         return $this->orders->unusedCodes($ctx->customer)->first(fn (TelegramStoreOrder $order) => $order->public_id === strtolower($reference));
     }
 
-    private function applyUnused(Context $ctx, TelegramStoreOrder $order, User $account, ?\App\Models\Device $device = null, bool $newDevice = false): void
+    private function applyUnused(Context $ctx, TelegramStoreOrder $order, User $account, ?Device $device = null, bool $newDevice = false): void
     {
         try {
             $subscription = $this->orders->applyCode($order, $account, $device, $newDevice);
@@ -661,6 +664,11 @@ class CustomerHandler
 
     private function startCheckout(Context $ctx, TelegramStoreOrder $order, string $method): void
     {
+        if ($method === StarsPayments::METHOD) {
+            $this->startStarsCheckout($ctx, $order);
+
+            return;
+        }
         $gateway = $this->gateways->current();
         if (! $order->isPayable() || ! array_key_exists($method, $gateway->methods($ctx->userId()))) {
             $this->showOrder($ctx, $order);
@@ -678,6 +686,25 @@ class CustomerHandler
         }
         $this->messenger->answer($ctx);
         $this->messenger->show($ctx, $this->screens->checkout($order, $checkout));
+    }
+
+    private function startStarsCheckout(Context $ctx, TelegramStoreOrder $order): void
+    {
+        if (! $order->isPayable() || $order->amount_due_rub <= 0 || ! StarsPayments::offered()) {
+            $this->showOrder($ctx, $order);
+
+            return;
+        }
+        try {
+            $url = app(StarsPayments::class)->invoiceUrl($order);
+        } catch (\Throwable $exception) {
+            report($exception);
+            $this->messenger->answer($ctx, 'Оплата звёздами сейчас недоступна. Попробуйте ещё раз через минуту.', true);
+
+            return;
+        }
+        $this->messenger->answer($ctx);
+        $this->messenger->show($ctx, $this->screens->starsCheckout($order->refresh(), $url));
     }
 
     private function reportPaid(Context $ctx, TelegramStoreOrder $order): void
