@@ -21,12 +21,24 @@
 // SMS to an unknown app), the signer may also record the vendor's original bundle
 // ID in Info.plist (RuStoreOriginalBundleIdentifier). The app's own main-bundle
 // lookups then answer with that ID. iOS itself still sees our real signature.
+//
+// A CLONE (a second copy of an app under bundle ID "<signing id>.c<N>", marked by the Info.plist
+// key RuStoreKeychainGroup in the app and every .appex) is signed with the ORIGINAL's profiles,
+// so it holds the original's real App Group, shared with the original on the same phone. There
+// the shim keeps the clone's group data apart: every group container lookup answers
+// "<real group container>/RuStoreClone/<clone id>/", and group-suite NSUserDefaults are a
+// file-backed store in that folder (RSCloneDefaults), shared by the clone and its own extensions
+// only. See "Clones" below. Without the key nothing of this runs.
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <Security/Security.h>
 #import <UserNotifications/UserNotifications.h>
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
+#import <sys/file.h>
+#import <sys/stat.h>
+#import <fcntl.h>
+#import <unistd.h>
 #import "fishhook.h"
 
 void RSTelemetryStart(NSString *originalBundleID);
@@ -39,6 +51,7 @@ static NSString *gOriginalBundleID;           // Vendor's bundle ID, when the si
 static NSBundle *gMainBundle;
 static NSDictionary *gSpoofedInfo;
 static BOOL gIsVK;                            // ВКонтакте process: suppress keychain biometry prompts.
+static NSString *gCloneID;                    // Clone app bundle ID (from RuStoreKeychainGroup); nil = not a clone.
 
 static void RSLog(NSString *format, ...) {
 #ifdef RUSTORE_COMPAT_DEBUG
@@ -138,6 +151,42 @@ static BOOL RSUsableContainer(NSURL *url) {
     return YES;
 }
 
+#pragma mark - Clones: their own corner of the original's App Group
+
+// A clone holds the original's real App Group (it is signed with the original's profiles), and
+// the original app on the same phone writes into the root of that same container. So a clone
+// never gets the root: every group it asks for, the vendor's or the real one, answers
+// "<real group container>/RuStoreClone/<clone id>/". The clone id is the clone app's bundle ID,
+// the same in the app and in each of its extensions, so they all land in one folder and still
+// share data with each other — but not with the original, nor with another clone.
+// A group the signature holds maps to its own container; any other to the primary one.
+// Returns nil when no real group container is usable (the caller then falls back to a private
+// folder inside the process, which is isolated too, only not shared with the extensions).
+static NSString *RSCloneRootPath(NSString *group) {
+    NSString *real = [gRealGroups containsObject:group] ? group : gPrimaryGroup;
+    if (real == nil || gCloneID == nil || orig_containerURL == NULL) return nil;
+    static NSMutableDictionary<NSString *, NSString *> *roots;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ roots = [NSMutableDictionary dictionary]; });
+    @synchronized (roots) {
+        NSString *cached = roots[real];
+        if (cached != nil) return cached;
+    }
+    NSURL *base = orig_containerURL(NSFileManager.defaultManager,
+                                    @selector(containerURLForSecurityApplicationGroupIdentifier:), real);
+    if (!RSUsableContainer(base)) return nil;
+    NSString *root = [[base.path stringByAppendingPathComponent:@"RuStoreClone"] stringByAppendingPathComponent:gCloneID];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    // mkdir -p; an existing folder is fine (the other bundle of this clone may have made it).
+    for (NSString *sub in @[@"Library/Caches", @"Library/Preferences", @"Library/Application Support"]) {
+        [fm createDirectoryAtPath:[root stringByAppendingPathComponent:sub] withIntermediateDirectories:YES attributes:nil error:NULL];
+    }
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:root isDirectory:&isDir] || !isDir) return nil;
+    @synchronized (roots) { roots[real] = root; }
+    return root;
+}
+
 // Give the app's own code a working container for whatever App Group id it asks for, read from
 // the identity it was actually granted — so no per-user App Group has to be created at Apple
 // (the portal step is not needed). This is diyorde's own method (sideloadFixerLol.dylib hooks the
@@ -147,6 +196,13 @@ static BOOL RSUsableContainer(NSURL *url) {
 // also see) — that is returned untouched.
 static NSURL *rs_containerURL(id self, SEL _cmd, NSString *group) {
     if (group == nil) return orig_containerURL(self, _cmd, group);
+    if (gCloneID != nil) {
+        // A clone: never the shared root, which belongs to the original (see RSCloneRootPath).
+        NSString *root = RSCloneRootPath(group);
+        NSURL *clone = root != nil ? [NSURL fileURLWithPath:root isDirectory:YES] : RSPrivateGroupContainer(group);
+        RSLog(@"clone container for %@ -> %@", group, clone.path);
+        return clone;
+    }
     NSURL *url = orig_containerURL(self, _cmd, group);
     // Genuinely ours: the OS answer is the real shared container (or a real nil). Trust it.
     if ([gRealGroups containsObject:group]) return url;
@@ -174,7 +230,386 @@ static NSURL *rs_containerURL(id self, SEL _cmd, NSString *group) {
 
 static id (*orig_initWithSuite)(id, SEL, NSString *);
 
+// A clone's group suites. cfprefsd keeps a group suite at "<group container>/Library/Preferences/
+// <suite>.plist" and cannot be pointed at a subfolder, so the clone's would be the original's.
+// This store keeps them at "<clone folder>/Library/Preferences/<suite>.plist" instead: a binary
+// plist that the clone app and its extensions (separate processes) both read and write.
+//   - Writes: the change is kept in memory at once, then written under an exclusive flock on
+//     "<plist>.lock": the file is re-read, only this process's changed keys are applied, and the
+//     result replaces the file atomically (rename). Two processes writing different keys keep both.
+//     The app writes on a background queue right after the change (a burst is one write); an
+//     extension, which may be killed as soon as it finishes, writes before the setter returns.
+//     -synchronize and going to the background write at once too.
+//   - Reads: every read stats the file; a different inode/size/mtime (the other process wrote)
+//     reloads it, keeping this process's still unwritten changes on top.
+//   - Setting or removing posts NSUserDefaultsDidChangeNotification (object: this store) in-process.
+// Limits, deliberately not covered:
+//   - KVO on a key (addObserver:forKeyPath:, SwiftUI @AppStorage(store:), Combine publisher(for:))
+//     is not driven by this store; NSUserDefaults' own observing still watches cfprefsd.
+//   - The CFPreferences C API (CFPreferencesCopyAppValue with a group domain) and any direct cfprefsd
+//     use bypass this class and still reach the original's group preferences.
+//   - registerDefaults: applies to this suite in this process only; no other process sees it, as with
+//     NSUserDefaults. Reads that miss fall back to the global domain only for "Apple…" keys
+//     (AppleLanguages, AppleLocale); NSArgumentDomain is not consulted.
+//   - addSuiteNamed:, volatile domains and the other domain-level calls go to the plain
+//     NSUserDefaults this object was initialised as (the app's own standard preferences).
+//   - A non-property-list value is dropped with a log line instead of raising.
+//   - An app's own NSUserDefaults subclass initialised with a group suite gets a suite private to
+//     its process (isolated, but not shared with the extensions): it must receive its own class back.
+typedef struct { BOOL exists; dev_t dev; ino_t ino; off_t size; struct timespec mtime; } RSFileStamp;
+
+static RSFileStamp RSStampOf(NSString *path) {
+    RSFileStamp s = {0};
+    struct stat st;
+    if (stat(path.fileSystemRepresentation, &st) == 0) {
+        s.exists = YES; s.dev = st.st_dev; s.ino = st.st_ino; s.size = st.st_size; s.mtime = st.st_mtimespec;
+    }
+    return s;
+}
+
+static BOOL RSStampEqual(RSFileStamp a, RSFileStamp b) {
+    return a.exists == b.exists && a.dev == b.dev && a.ino == b.ino && a.size == b.size
+        && a.mtime.tv_sec == b.mtime.tv_sec && a.mtime.tv_nsec == b.mtime.tv_nsec;
+}
+
+// An immutable deep copy, or nil when the value is not a property list (which could not be stored).
+static id RSPlistCopy(id value) {
+    if (value == nil) return nil;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:@{@"v": value}
+                                                              format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+    if (data == nil) return nil;
+    NSDictionary *box = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
+    return [box isKindOfClass:NSDictionary.class] ? box[@"v"] : nil;
+}
+
+__attribute__((visibility("hidden")))
+@interface RSCloneDefaults : NSUserDefaults
+- (instancetype)initWithCloneSuite:(NSString *)suite path:(NSString *)path;
+@end
+
+@implementation RSCloneDefaults {
+    NSString *_suite;
+    NSString *_path;
+    NSString *_lockPath;
+    dispatch_queue_t _queue;               // guards everything below
+    NSMutableDictionary *_values;          // the file as last read, plus this process's unwritten changes
+    NSMutableDictionary *_registered;
+    NSMutableSet<NSString *> *_dirtyKeys;  // changed here, not yet written
+    BOOL _replaceAll;                      // setPersistentDomain / removePersistentDomain pending
+    BOOL _flushScheduled;
+    BOOL _writeThrough;
+    RSFileStamp _stamp;
+}
+
+- (instancetype)initWithCloneSuite:(NSString *)suite path:(NSString *)path {
+    // -init initialises a plain standard instance (it reaches initWithSuiteName: with nil, which the
+    // swizzle passes through). Only the methods below decide what this suite holds.
+    self = [super init];
+    if (self == nil || ![self isKindOfClass:RSCloneDefaults.class]) return nil;
+    _suite = [suite copy];
+    _path = [path copy];
+    _lockPath = [path stringByAppendingString:@".lock"];
+    _queue = dispatch_queue_create("com.ruappstore.compat.clone-defaults", DISPATCH_QUEUE_SERIAL);
+    _values = [NSMutableDictionary dictionary];
+    _registered = [NSMutableDictionary dictionary];
+    _dirtyKeys = [NSMutableSet set];
+    _writeThrough = [NSBundle.mainBundle.bundlePath.pathExtension isEqualToString:@"appex"];
+    dispatch_sync(_queue, ^{ [self rs_reloadLocked]; });
+    // Names as strings: UIKit is not linked. Each one is the constant's own value.
+    for (NSString *name in @[@"UIApplicationDidEnterBackgroundNotification", @"UIApplicationWillTerminateNotification",
+                             @"NSExtensionHostWillResignActiveNotification", @"NSExtensionHostDidEnterBackgroundNotification"]) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(rs_flushNow:) name:name object:nil];
+    }
+    return self;
+}
+
+#pragma mark Storage (call on _queue)
+
+- (NSDictionary *)rs_readDiskLocked {
+    NSData *data = [NSData dataWithContentsOfFile:_path options:0 error:NULL];
+    if (data.length == 0) return @{};
+    id plist = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
+    return [plist isKindOfClass:NSDictionary.class] ? plist : @{};
+}
+
+- (void)rs_reloadLocked {
+    // Stamp before reading: if the file changes in between, the next read just reloads once more.
+    _stamp = RSStampOf(_path);
+    if (_replaceAll) return; // the whole domain is being replaced: what is on disk no longer matters
+    NSMutableDictionary *merged = [[self rs_readDiskLocked] mutableCopy];
+    for (NSString *key in _dirtyKeys) {
+        id value = _values[key];
+        if (value != nil) merged[key] = value; else [merged removeObjectForKey:key];
+    }
+    _values = merged;
+}
+
+- (void)rs_reloadIfChangedLocked {
+    if (!RSStampEqual(RSStampOf(_path), _stamp)) [self rs_reloadLocked];
+}
+
+- (BOOL)rs_flushLocked {
+    if (!_replaceAll && _dirtyKeys.count == 0) return YES;
+    int fd = open(_lockPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0) flock(fd, LOCK_EX);
+    NSMutableDictionary *target;
+    if (_replaceAll) {
+        target = [_values mutableCopy];
+    } else {
+        target = [[self rs_readDiskLocked] mutableCopy]; // the other process's latest, under the lock
+        for (NSString *key in _dirtyKeys) {
+            id value = _values[key];
+            if (value != nil) target[key] = value; else [target removeObjectForKey:key];
+        }
+    }
+    NSError *error = nil;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:target format:NSPropertyListBinaryFormat_v1_0 options:0 error:&error];
+    BOOL ok = data != nil && [data writeToFile:_path options:NSDataWritingAtomic error:&error];
+    if (ok) {
+        _values = target;
+        _stamp = RSStampOf(_path);
+        [_dirtyKeys removeAllObjects];
+        _replaceAll = NO;
+    } else {
+        RSLog(@"clone defaults %@: write failed %@", _suite, error); // changes stay pending; retried next time
+    }
+    if (fd >= 0) { flock(fd, LOCK_UN); close(fd); }
+    return ok;
+}
+
+- (void)rs_changedLocked {
+    if (_writeThrough) { [self rs_flushLocked]; return; }
+    if (_flushScheduled) return;
+    _flushScheduled = YES;
+    dispatch_async(_queue, ^{
+        self->_flushScheduled = NO;
+        [self rs_flushLocked];
+    });
+}
+
+- (void)rs_flushNow:(NSNotification *)note {
+    dispatch_sync(_queue, ^{ [self rs_flushLocked]; });
+}
+
+- (void)rs_postChange {
+    [NSNotificationCenter.defaultCenter postNotificationName:NSUserDefaultsDidChangeNotification object:self];
+}
+
+#pragma mark Primitives
+
+- (id)objectForKey:(NSString *)key {
+    if (![key isKindOfClass:NSString.class]) return nil;
+    __block id value = nil;
+    dispatch_sync(_queue, ^{
+        [self rs_reloadIfChangedLocked];
+        value = self->_values[key] ?: self->_registered[key];
+    });
+    if (value == nil && [key hasPrefix:@"Apple"]) {
+        value = [NSUserDefaults.standardUserDefaults persistentDomainForName:NSGlobalDomain][key];
+    }
+    return value;
+}
+
+- (void)setObject:(id)value forKey:(NSString *)key {
+    if (![key isKindOfClass:NSString.class]) return;
+    if (value == nil) { [self removeObjectForKey:key]; return; }
+    id stored = RSPlistCopy(value);
+    if (stored == nil) {
+        RSLog(@"clone defaults %@: dropped non-plist value for %@ (%@)", _suite, key, [value class]);
+        return;
+    }
+    dispatch_sync(_queue, ^{
+        self->_values[key] = stored;
+        [self->_dirtyKeys addObject:key];
+        [self rs_changedLocked];
+    });
+    [self rs_postChange];
+}
+
+- (void)removeObjectForKey:(NSString *)key {
+    if (![key isKindOfClass:NSString.class]) return;
+    dispatch_sync(_queue, ^{
+        [self->_values removeObjectForKey:key];
+        [self->_dirtyKeys addObject:key];
+        [self rs_changedLocked];
+    });
+    [self rs_postChange];
+}
+
+- (void)registerDefaults:(NSDictionary<NSString *, id> *)registrationDictionary {
+    if (![registrationDictionary isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *copy = RSPlistCopy(registrationDictionary) ?: registrationDictionary;
+    dispatch_sync(_queue, ^{ [self->_registered addEntriesFromDictionary:copy]; });
+}
+
+- (NSDictionary<NSString *, id> *)dictionaryRepresentation {
+    __block NSMutableDictionary *all;
+    dispatch_sync(_queue, ^{
+        [self rs_reloadIfChangedLocked];
+        all = [self->_registered mutableCopy];
+        [all addEntriesFromDictionary:self->_values];
+    });
+    return [all copy];
+}
+
+- (BOOL)synchronize {
+    __block BOOL ok;
+    dispatch_sync(_queue, ^{
+        ok = [self rs_flushLocked];
+        [self rs_reloadIfChangedLocked];
+    });
+    return ok;
+}
+
+- (NSDictionary<NSString *, id> *)persistentDomainForName:(NSString *)domainName {
+    if (![domainName isEqualToString:_suite]) return [super persistentDomainForName:domainName];
+    __block NSDictionary *snapshot;
+    dispatch_sync(_queue, ^{
+        [self rs_reloadIfChangedLocked];
+        snapshot = [self->_values copy];
+    });
+    return snapshot;
+}
+
+- (void)setPersistentDomain:(NSDictionary<NSString *, id> *)domain forName:(NSString *)domainName {
+    if (![domainName isEqualToString:_suite]) { [super setPersistentDomain:domain forName:domainName]; return; }
+    NSDictionary *copy = RSPlistCopy(domain ?: @{});
+    if (![copy isKindOfClass:NSDictionary.class]) return;
+    dispatch_sync(_queue, ^{
+        self->_values = [copy mutableCopy];
+        self->_replaceAll = YES;
+        [self->_dirtyKeys removeAllObjects];
+        [self rs_changedLocked];
+    });
+    [self rs_postChange];
+}
+
+- (void)removePersistentDomainForName:(NSString *)domainName {
+    if (![domainName isEqualToString:_suite]) { [super removePersistentDomainForName:domainName]; return; }
+    [self setPersistentDomain:@{} forName:domainName];
+}
+
+- (BOOL)objectIsForcedForKey:(NSString *)key { return NO; }
+- (BOOL)objectIsForcedForKey:(NSString *)key inDomain:(NSString *)domain { return NO; }
+
+// NSUserDefaults answers KVC with its values; keep that on this store.
+- (id)valueForKey:(NSString *)key { return [self objectForKey:key]; }
+- (void)setValue:(id)value forKey:(NSString *)key { [self setObject:value forKey:key]; }
+
+#pragma mark Typed accessors, all through objectForKey: / setObject:forKey:
+
+- (NSString *)stringForKey:(NSString *)key {
+    id v = [self objectForKey:key];
+    if ([v isKindOfClass:NSString.class]) return v;
+    if ([v isKindOfClass:NSNumber.class]) return [v stringValue];
+    return nil;
+}
+- (NSArray *)arrayForKey:(NSString *)key {
+    id v = [self objectForKey:key];
+    return [v isKindOfClass:NSArray.class] ? v : nil;
+}
+- (NSDictionary<NSString *, id> *)dictionaryForKey:(NSString *)key {
+    id v = [self objectForKey:key];
+    return [v isKindOfClass:NSDictionary.class] ? v : nil;
+}
+- (NSData *)dataForKey:(NSString *)key {
+    id v = [self objectForKey:key];
+    return [v isKindOfClass:NSData.class] ? v : nil;
+}
+- (NSArray<NSString *> *)stringArrayForKey:(NSString *)key {
+    NSArray *v = [self arrayForKey:key];
+    for (id item in v) if (![item isKindOfClass:NSString.class]) return nil;
+    return v;
+}
+- (NSInteger)integerForKey:(NSString *)key {
+    id v = [self objectForKey:key];
+    return ([v isKindOfClass:NSNumber.class] || [v isKindOfClass:NSString.class]) ? [v integerValue] : 0;
+}
+- (float)floatForKey:(NSString *)key {
+    id v = [self objectForKey:key];
+    return ([v isKindOfClass:NSNumber.class] || [v isKindOfClass:NSString.class]) ? [v floatValue] : 0;
+}
+- (double)doubleForKey:(NSString *)key {
+    id v = [self objectForKey:key];
+    return ([v isKindOfClass:NSNumber.class] || [v isKindOfClass:NSString.class]) ? [v doubleValue] : 0;
+}
+- (BOOL)boolForKey:(NSString *)key {
+    id v = [self objectForKey:key];
+    return ([v isKindOfClass:NSNumber.class] || [v isKindOfClass:NSString.class]) ? [v boolValue] : NO;
+}
+- (NSURL *)URLForKey:(NSString *)key {
+    id v = [self objectForKey:key];
+    if ([v isKindOfClass:NSString.class]) return [NSURL fileURLWithPath:[v stringByExpandingTildeInPath]];
+    if ([v isKindOfClass:NSData.class]) {
+        id url = [NSKeyedUnarchiver unarchivedObjectOfClass:NSURL.class fromData:v error:NULL];
+        return [url isKindOfClass:NSURL.class] ? url : nil;
+    }
+    return nil;
+}
+- (void)setInteger:(NSInteger)value forKey:(NSString *)key { [self setObject:@(value) forKey:key]; }
+- (void)setFloat:(float)value forKey:(NSString *)key { [self setObject:@(value) forKey:key]; }
+- (void)setDouble:(double)value forKey:(NSString *)key { [self setObject:@(value) forKey:key]; }
+- (void)setBool:(BOOL)value forKey:(NSString *)key { [self setObject:@(value) forKey:key]; }
+- (void)setURL:(NSURL *)url forKey:(NSString *)key {
+    if (url == nil) { [self removeObjectForKey:key]; return; }
+    NSData *data = [NSKeyedArchiver archivedDataWithRootObject:url requiringSecureCoding:NO error:NULL];
+    if (data != nil) [self setObject:data forKey:key];
+}
+
+- (NSString *)description {
+    return [NSString stringWithFormat:@"<RSCloneDefaults %p suite=%@ path=%@>", self, _suite, _path];
+}
+
+@end
+
+static BOOL RSIsGroupSuite(NSString *suite) {
+    return [suite isKindOfClass:NSString.class] && ([suite hasPrefix:@"group."] || [gRealGroups containsObject:suite]);
+}
+
+// One store per suite per process (like NSUserDefaults, whose instances of a suite share one cache).
+static RSCloneDefaults *RSCloneDefaultsFor(NSString *suite) {
+    static NSMutableDictionary<NSString *, RSCloneDefaults *> *stores;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ stores = [NSMutableDictionary dictionary]; });
+    @synchronized (stores) {
+        RSCloneDefaults *store = stores[suite];
+        if (store != nil) return store;
+        NSString *root = RSCloneRootPath(suite);
+        if (root == nil) return nil;
+        NSString *file = [[suite stringByReplacingOccurrencesOfString:@"/" withString:@"_"] stringByAppendingPathExtension:@"plist"];
+        NSString *path = [[root stringByAppendingPathComponent:@"Library/Preferences"] stringByAppendingPathComponent:file];
+        store = [[RSCloneDefaults alloc] initWithCloneSuite:suite path:path];
+        if (store != nil) stores[suite] = store;
+        return store;
+    }
+}
+
+// An init method consumes the +alloc'ed receiver. When we answer with another object, initialise the
+// receiver as a plain instance and release it, so it neither leaks nor is deallocated uninitialised.
+// ARC treats this function pointer's result as +0 and retains it; the CFRelease balances init's +1.
+static void RSDiscardReceiver(id receiver, SEL cmd) {
+    id plain = orig_initWithSuite(receiver, cmd, nil);
+    if (plain != nil) CFRelease((__bridge CFTypeRef)plain);
+}
+
 static id rs_initWithSuite(id self, SEL _cmd, NSString *suite) {
+    if (gCloneID != nil && RSIsGroupSuite(suite)) {
+        // Only a plain NSUserDefaults receiver may be swapped for our store. An app's own subclass
+        // (`class AppDefaults: UserDefaults` calling super.init(suiteName:)) must get an instance of
+        // itself back, so it gets the process-private suite below instead.
+        RSCloneDefaults *store = object_getClass(self) == NSUserDefaults.class ? RSCloneDefaultsFor(suite) : nil;
+        if (store != nil) {
+            RSDiscardReceiver(self, _cmd);
+            RSLog(@"clone defaults suite %@ -> %@", suite, store);
+            // The caller of an init owns its result (+1). ARC returns this function's value at +0, so
+            // hand over one extra retain; the cache keeps its own.
+            return (__bridge id)CFBridgingRetain(store);
+        }
+        // No usable group container: a suite private to this process, never the original's.
+        NSString *local = [NSString stringWithFormat:@"rustore.clone.%@.%@", gCloneID, suite];
+        RSLog(@"clone defaults suite %@ -> private %@", suite, local);
+        return orig_initWithSuite(self, _cmd, local);
+    }
     if (suite != nil && gPrimaryGroup != nil && [suite hasPrefix:@"group."]
         && ![gRealGroups containsObject:suite]) {
         RSLog(@"defaults suite %@ -> %@", suite, gPrimaryGroup);
@@ -812,7 +1247,17 @@ static void RuStoreCompatInit(void) {
         NSString *exe = [gMainBundle objectForInfoDictionaryKey:@"CFBundleExecutable"];
         gIsVK = ([exe isKindOfClass:NSString.class] && [exe isEqualToString:@"VKClient"])
             || (gOriginalBundleID != nil && [gOriginalBundleID hasPrefix:@"com.vk.vkclient"]);
-        RSLog(@"groups=%@ primary=%@ team=%@ original=%@ isVK=%d", gRealGroups, gPrimaryGroup, gTeamPrefix, gOriginalBundleID, gIsVK);
+        // A clone: the runner writes RuStoreKeychainGroup = "<TEAM>.<clone app bundle ID>" into the clone
+        // app and each of its extensions (only clones have it). Read before the bundle hooks below.
+        // The clone id is the part after "<TEAM>.", the same in the app and in every extension.
+        id cloneGroup = [gMainBundle objectForInfoDictionaryKey:@"RuStoreKeychainGroup"];
+        if ([cloneGroup isKindOfClass:NSString.class] && [(NSString *)cloneGroup length] > 0) {
+            NSRange dot = [cloneGroup rangeOfString:@"."];
+            NSString *cloneID = dot.location == NSNotFound ? cloneGroup : [cloneGroup substringFromIndex:dot.location + 1];
+            cloneID = [cloneID stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+            if (cloneID.length > 0 && ![cloneID hasPrefix:@"."]) gCloneID = [cloneID copy];
+        }
+        RSLog(@"groups=%@ primary=%@ team=%@ original=%@ isVK=%d clone=%@", gRealGroups, gPrimaryGroup, gTeamPrefix, gOriginalBundleID, gIsVK, gCloneID);
         // VK's anti-tamper scans the loaded-image list and, finding our injected dylibs, blocks
         // high-risk actions server-side (sending voice/photo/video fail with a red "!") while still
         // allowing reads. Hide our images from its _dyld_* enumeration — VK only, like the mod.
