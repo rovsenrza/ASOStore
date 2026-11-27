@@ -195,7 +195,7 @@ class CloneController extends Controller
     }
 
     /**
-     * The trimmed display name, or null when the request does not carry one. 1–30 characters.
+     * The trimmed display name, or null when the request does not carry one. 1–30 characters, no \p{Cc}.
      */
     private function name(Request $request, bool $required): ?string
     {
@@ -207,7 +207,9 @@ class CloneController extends Controller
             return null;
         }
         $raw = $request->input('display_name');
-        $name = is_string($raw) ? trim((string) preg_replace('/[\x00-\x1F\x7F]/u', '', $raw)) : '';
+        // Only control characters (\p{Cc}: C0, DEL, C1) go, as the runner refuses exactly those; format
+        // characters such as the zero-width joiner inside an emoji stay.
+        $name = is_string($raw) ? trim((string) preg_replace('/\p{Cc}/u', '', $raw)) : '';
         if ($name === '' || mb_strlen($name) > self::NAME_MAX) {
             throw ValidationException::withMessages(['display_name' => ['Название — от 1 до '.self::NAME_MAX.' символов.']]);
         }

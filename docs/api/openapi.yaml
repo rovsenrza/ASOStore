@@ -2609,7 +2609,7 @@ paths:
         403 SUBSCRIPTION_REQUIRED), plus:
           - 409 APP_NOT_INSTALLED: the app itself has not been installed (DELIVERED) on this device yet
           - 409 CLONE_UNSUPPORTED: the storefront app, or an app clones cannot be made of
-          - 422 VALIDATION_FAILED: `display_name` is 1-30 characters after trimming (default "<App> <number>" when omitted);
+          - 422 VALIDATION_FAILED: `display_name` is 1-30 characters after control characters (\p{Cc}) are removed and it is trimmed (default "<App> <number>" when omitted);
             `icon` is a square PNG or JPEG, 180 to 4096 px, at most 5 MB
         The response is 202 while signing starts and 200 when a ready build is reused, as for prepare. Poll
         `GET /installations/{id}` and authorize as for any install. A refused request creates no clone.

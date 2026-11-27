@@ -1064,7 +1064,9 @@ extension SigningJob.Rebrand {
     func validatedIcons() throws -> [(name: String, data: Data)] {
         func invalid(_ message: String) -> RunnerError { .job(code: "REBRAND_INVALID", message: message, retryable: false) }
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, displayName.utf8.count <= 256, !displayName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+        // Only \p{Cc} (C0/C1) controls, as the backend strips them: CharacterSet.controlCharacters also holds
+        // the Cf format characters, e.g. the zero-width joiner inside emoji such as "👩‍💻".
+        guard !trimmed.isEmpty, displayName.utf8.count <= 256, !displayName.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
             throw invalid("Refusing display name")
         }
         var seen = Set<String>()

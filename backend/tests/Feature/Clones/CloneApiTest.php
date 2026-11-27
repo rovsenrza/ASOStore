@@ -150,6 +150,12 @@ it('creates clone 2 named "<App> 2" and starts an installation', function () {
     expect(AppClone::query()->count())->toBe(4);
 });
 
+it('keeps emoji with a zero-width joiner in a name and strips only control characters', function () {
+    $this->postJson($this->url, ['display_name' => "👩\u{200D}💻 VK"])->assertStatus(202)->assertJsonPath('data.clone.display_name', "👩\u{200D}💻 VK");
+    // C0 and C1 controls (\p{Cc}) go, as the runner refuses them.
+    $this->postJson($this->url, ['display_name' => "VK\u{0007}\u{0085} 3"])->assertStatus(202)->assertJsonPath('data.clone.display_name', 'VK 3');
+});
+
 it('names a default clone within the length limit for a long app name', function () {
     $this->catalogApp->forceFill(['name' => str_repeat('Z', 40)])->save();
 

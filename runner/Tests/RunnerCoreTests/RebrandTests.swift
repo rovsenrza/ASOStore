@@ -173,6 +173,8 @@ import Testing
                 .init(displayName: "   ", icons: []),
                 .init(displayName: String(repeating: "a", count: 300), icons: []),
                 .init(displayName: "Line\nbreak", icons: []),
+                .init(displayName: "Bell\u{07}", icons: []),
+                .init(displayName: "C1\u{85}", icons: []),
             ]
             for rebrand in bad {
                 #expect {
@@ -184,6 +186,17 @@ import Testing
             }
             // Nothing was written by any refused call.
             #expect(try Self.tree(app) == before)
+        }
+    }
+
+    /// Only \p{Cc} controls are refused, as the backend strips them: format characters (Cf) such as the
+    /// zero-width joiner inside an emoji stay, so a name like "👩‍💻 VK" is signed as it was given.
+    @Test func applyRebrandKeepsEmojiWithZeroWidthJoiner() throws {
+        try withApp { app in
+            let name = "👩\u{200D}💻 VK"
+            try Signer.applyRebrand(.init(displayName: name, icons: []), app: app)
+            let info = try Self.readPlist(app.appendingPathComponent("Info.plist"))
+            #expect(info["CFBundleDisplayName"] as? String == name)
         }
     }
 
