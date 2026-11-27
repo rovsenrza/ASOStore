@@ -361,7 +361,7 @@ Layout (default sizes):
 ```
 |16| [icon 60] |12| Name, rowTitle, ≤2 lines            |12| [ Получить ] |16|
                     Subtitle, rowSubtitle secondary, ≤2 lines
-                    Meta, meta secondary, 1 line (optional)
+                    Meta, meta secondary, ≤2 lines (optional)
 ```
 
 - Minimum height 76. Text column gap `tight` (4). Vertical padding `compact` (8).

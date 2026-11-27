@@ -86,7 +86,8 @@ struct FeaturedCard: View {
             Text(eyebrow)
                 .overlineStyle()
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
 
             AppIconView(app: app, size: IconSize.hero)
                 .zoomSource(route, in: zoom)
@@ -102,6 +103,8 @@ struct FeaturedCard: View {
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
             }
             .multilineTextAlignment(.leading)
+            // Never compressed into less height than the wrapped text needs: the card grows instead.
+            .fixedSize(horizontal: false, vertical: true)
 
             // Room for the install button drawn on top.
             Spacer(minLength: 0)

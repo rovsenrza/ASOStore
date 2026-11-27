@@ -31,7 +31,7 @@ struct RowStatus: Equatable {
 ///
 ///     |16| [icon 60] |12| Name, rowTitle, ≤2 lines            |12| [ Получить ] |16|
 ///                         Subtitle, rowSubtitle secondary, ≤2 lines
-///                         Meta, meta secondary, 1 line (optional)
+///                         Meta, meta secondary, ≤2 lines (optional)
 ///
 /// Minimum height 76, text column gap 4, vertical padding 8. At XXXL and the accessibility text
 /// sizes the button moves under the text column and line limits are lifted. The side margin is the
@@ -138,7 +138,7 @@ struct AppRowLayout<Icon: View, Trailing: View>: View {
                 Text(meta)
                     .font(.meta)
                     .foregroundStyle(.secondary)
-                    .lineLimit(stacked ? nil : 1)
+                    .lineLimit(stacked ? nil : 2)
             }
         }
         .multilineTextAlignment(.leading)
