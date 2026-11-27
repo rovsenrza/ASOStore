@@ -19,7 +19,7 @@ struct StoreApp: Identifiable, Hashable {
     /// Titles of illustrative screenshots (previews only).
     var screenshotTitles: [String] = []
     /// Always backend-provided; drives the CTA (FULL_PLAN §11).
-    let installState: InstallState
+    var installState: InstallState
     var iconURL: URL?
     /// Hero card banner; placeholder artwork when nil.
     var featureImageURL: URL?

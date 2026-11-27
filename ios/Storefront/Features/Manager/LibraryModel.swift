@@ -265,24 +265,10 @@ final class LibraryModel: ObservableObject {
 }
 
 extension StoreApp {
-    /// The same app in another install state. `installState` is a `let` in Core, so this copies every
-    /// field by hand: a field added to StoreApp must be added here too (package 6B: make it `var`).
+    /// The same app in another install state.
     func withInstallState(_ state: InstallState) -> StoreApp {
-        var copy = StoreApp(
-            id: id, name: name, subtitle: subtitle, category: category, developer: developer,
-            description: description, whatsNew: whatsNew, version: version, ageRating: ageRating, size: size,
-            systemImage: systemImage, artwork: artwork, screenshotTitles: screenshotTitles,
-            installState: state, iconURL: iconURL, featureImageURL: featureImageURL, screenshots: screenshots,
-            minIOSVersion: minIOSVersion, supportURL: supportURL, privacyURL: privacyURL, publisherURL: publisherURL
-        )
-        copy.buildNumber = buildNumber
-        copy.updatedAt = updatedAt
-        copy.addedAt = addedAt
-        copy.downloads = downloads
-        copy.shareURL = shareURL
-        copy.versions = versions
-        copy.related = related
-        copy.moreFromPublisher = moreFromPublisher
+        var copy = self
+        copy.installState = state
         return copy
     }
 }
