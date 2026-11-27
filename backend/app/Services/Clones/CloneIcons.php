@@ -106,6 +106,31 @@ class CloneIcons
         }
     }
 
+    /**
+     * The public URL of the icon a build was keyed on (its rebrand_icon_sha256), for the install manifest.
+     * The clone's current icon is already public; an older one, whose public copy went when the icon
+     * changed, is published again from the build's rendered files. Null when those are gone too.
+     */
+    public static function urlFor(AppClone $clone, string $sha): ?string
+    {
+        if ($sha === $clone->icon_sha256) {
+            return $clone->iconUrl();
+        }
+        $public = Storage::disk('public');
+        $path = self::publicPath($clone, $sha);
+        if (! $public->exists($path)) {
+            $artifacts = Storage::disk('artifacts');
+            $source = "clones/{$clone->public_id}/{$sha}/".self::PUBLIC_FILE;
+            $bytes = $artifacts->exists($source) ? $artifacts->get($source) : null;
+            if (! is_string($bytes) || $bytes === '') {
+                return null;
+            }
+            $public->put($path, $bytes);
+        }
+
+        return $public->url($path);
+    }
+
     public static function publicPath(AppClone $clone, string $sha): string
     {
         return "clones/{$clone->public_id}/{$sha}.png";

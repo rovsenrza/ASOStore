@@ -19,6 +19,7 @@ use App\Models\SignedBuild;
 use App\Models\User;
 use App\Services\Audit\Actor;
 use App\Services\Audit\AuditService;
+use App\Services\Clones\CloneIcons;
 use App\Services\Signing\SigningService;
 use App\StateMachines\StateMachine;
 use App\Support\IosVersion;
@@ -240,15 +241,16 @@ class InstallationService
                 'kind' => 'software-package',
                 'url' => URL::temporarySignedRoute('api.downloads.installation', now()->addMinutes(self::DOWNLOAD_MINUTES), ['installation' => $installation->public_id]),
             ]];
-            // A clone installs under its own ID, name and icon: the build's name (what is inside the IPA)
-            // wins over a rename made after it was signed.
+            // A clone installs under its own ID, name and icon: the build's name and icon (what is inside
+            // the IPA, as leased) win over a rename or a new icon made after it was signed.
             $clone = $installation->clone;
-            $iconUrl = $clone?->iconUrl() ?? $app->iconUrl();
+            $build = $installation->signedBuild;
+            $iconSha = $clone === null ? null : $build?->rebrand_icon_sha256;
+            $iconUrl = $clone === null ? $app->iconUrl() : (($iconSha !== null && $iconSha !== '' ? CloneIcons::urlFor($clone, $iconSha) : null) ?? $app->iconUrl());
             if ($iconUrl !== null) {
                 $assets[] = ['kind' => 'display-image', 'url' => url($iconUrl)];
                 $assets[] = ['kind' => 'full-size-image', 'url' => url($iconUrl)];
             }
-            $build = $installation->signedBuild;
             $title = $clone === null ? $app->name : ($build?->rebrand_name ?? $clone->display_name);
 
             $plist = new CFPropertyList;

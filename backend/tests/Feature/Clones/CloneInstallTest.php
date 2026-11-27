@@ -141,20 +141,34 @@ it('manifest names the clone and its bundle id', function () {
         ->and($manifest)->not->toContain('<string>VK</string>');
 });
 
-it('manifest shows the clone\'s own icon, or the app\'s while it has none', function () {
+it('manifest shows the icon the clone\'s build was signed with, or the app\'s when it had none', function () {
+    Storage::fake('public');
     $this->catalogApp->forceFill(['icon_path' => 'catalog/vk/icon.webp'])->save();
     $installation = ($this->service)()->prepare($this->user, $this->device, $this->catalogApp, $this->clone);
     ($this->finish)($installation);
 
+    // The build had no icon: a new icon given afterwards does not show until the clone is signed again.
+    $a = str_repeat('a', 64);
+    $this->clone->forceFill(['icon_path' => "clones/{$this->clone->public_id}/{$a}", 'icon_sha256' => $a])->save();
     $link = ($this->service)()->authorize($installation->refresh(), $this->device, '127.0.0.1');
     expect($this->get($link['manifest_url'])->assertOk()->getContent())->toContain('catalog/vk/icon.webp')->not->toContain('/clones/');
 
-    $this->clone->forceFill(['icon_path' => "clones/{$this->clone->public_id}/".str_repeat('a', 64), 'icon_sha256' => str_repeat('a', 64)])->save();
+    // A build keyed on icon a, after the clone moved on to icon b (whose change removed a's public copy).
+    $b = str_repeat('b', 64);
+    Storage::disk('artifacts')->put("clones/{$this->clone->public_id}/{$a}/RuStoreIcon60x60@3x.png", 'PNG-A');
+    $installation->signedBuild->forceFill(['rebrand_icon_sha256' => $a])->save();
+    $this->clone->forceFill(['icon_path' => "clones/{$this->clone->public_id}/{$b}", 'icon_sha256' => $b])->save();
     $link = ($this->service)()->authorize($installation->refresh(), $this->device, '127.0.0.1');
     $manifest = html_entity_decode($this->get($link['manifest_url'])->assertOk()->getContent());
 
-    expect($manifest)->toContain("/clones/{$this->clone->public_id}/".str_repeat('a', 64).'.png')->not->toContain('catalog/vk/icon.webp')
-        ->and($manifest)->toContain('<string>display-image</string>')->toContain('<string>full-size-image</string>');
+    expect($manifest)->toContain("/clones/{$this->clone->public_id}/{$a}.png")->not->toContain($b)->not->toContain('catalog/vk/icon.webp')
+        ->and($manifest)->toContain('<string>display-image</string>')->toContain('<string>full-size-image</string>')
+        ->and(Storage::disk('public')->get("clones/{$this->clone->public_id}/{$a}.png"))->toBe('PNG-A');
+
+    // The build's icon is the clone's current one: its public copy, as the app shows it.
+    $this->clone->forceFill(['icon_path' => "clones/{$this->clone->public_id}/{$a}", 'icon_sha256' => $a])->save();
+    $link = ($this->service)()->authorize($installation->refresh(), $this->device, '127.0.0.1');
+    expect(html_entity_decode($this->get($link['manifest_url'])->assertOk()->getContent()))->toContain("/clones/{$this->clone->public_id}/{$a}.png");
 });
 
 it('manifest of the original is unchanged', function () {
