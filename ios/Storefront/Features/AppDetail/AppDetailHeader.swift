@@ -1,68 +1,64 @@
 import SwiftUI
 
-/// Top of the app page: icon, name, subtitle and publisher, then the install action with
-/// sharing next to it.
+/// Top of the app page: icon, name, subtitle and publisher, then the full-width install button
+/// (redesign spec §4.5). Sharing lives in the navigation bar.
 struct AppDetailHeader: View {
     let app: StoreApp
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .headline) private var scaledShareSize = 52.0
 
-    static let iconSize = 108.0
-
-    /// Matches the height of the install button beside it; grows a little with the text size.
-    private var shareSize: CGFloat { min(max(scaledShareSize, 52), 68) }
+    static let iconSize = IconSize.page
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: AppSpacing.section) {
             // At accessibility text sizes the titles go under the icon and get the full width.
             let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
-                : AnyLayout(HStackLayout(alignment: .bottom, spacing: 16))
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppSpacing.cozy))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: AppSpacing.standard))
             layout {
                 AppIconView(app: app, size: Self.iconSize)
-                    .overlay(RoundedRectangle(cornerRadius: Self.iconSize * 0.22, style: .continuous).strokeBorder(AppPalette.separator.opacity(0.35), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
                 titles
             }
 
-            HStack(spacing: 12) {
-                AppActionButton(app: app, style: .prominent)
-                if let shareURL = app.shareURL {
-                    ShareLink(item: shareURL, preview: SharePreview(app.name)) {
-                        Label("Поделиться", systemImage: "square.and.arrow.up")
-                            .labelStyle(.iconOnly)
-                            .font(.headline)
-                            .foregroundStyle(AppPalette.accent)
-                            .frame(width: shareSize, height: shareSize)
-                            .glassCircle()
-                    }
-                    .buttonStyle(PressableStyle(scale: 0.94))
-                    .accessibilityHint("Отправить ссылку на приложение")
-                    .accessibilityIdentifier("detail-share")
-                }
-            }
+            AppActionButton(app: app, style: .large)
         }
     }
 
     private var titles: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: AppSpacing.tight) {
             Text(app.name)
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
             if !app.subtitle.isEmpty {
                 Text(app.subtitle)
-                    .font(.subheadline)
+                    .font(.rowSubtitle)
                     .foregroundStyle(.secondary)
             }
-            if !app.developer.isEmpty {
-                Text(app.developer)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(app.hasKnownDeveloper ? AnyShapeStyle(AppPalette.accent) : AnyShapeStyle(.secondary))
-            }
+            developer
         }
         // Wrap instead of truncating: the name is the one thing the page must show in full.
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.bottom, 4)
+    }
+
+    /// The publisher is a link only when the listing has a site for it.
+    @ViewBuilder
+    private var developer: some View {
+        if !app.developer.isEmpty {
+            if let url = app.publisherURL {
+                Link(destination: url) {
+                    Text(app.developer)
+                        .font(.rowSubtitle)
+                        .foregroundStyle(AppPalette.accent)
+                        .multilineTextAlignment(.leading)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityHint("Открыть сайт разработчика")
+            } else {
+                Text(app.developer)
+                    .font(.rowSubtitle)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }

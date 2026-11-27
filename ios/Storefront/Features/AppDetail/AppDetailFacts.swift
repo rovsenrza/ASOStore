@@ -35,9 +35,8 @@ struct AppDetailFacts: View {
     private func cell(_ fact: AppFact) -> some View {
         VStack(spacing: 5) {
             Text(fact.label)
-                .textCase(.uppercase)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .overlineStyle()
+                .foregroundStyle(.secondary)
             Group {
                 if let symbol = fact.symbol {
                     Image(systemName: symbol)
@@ -51,7 +50,7 @@ struct AppDetailFacts: View {
             if let caption = fact.caption {
                 Text(caption)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
         // The strip scrolls, so a cell takes the width its text needs: nothing truncates.

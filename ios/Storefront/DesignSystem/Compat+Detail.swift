@@ -23,13 +23,6 @@ extension View {
             self
         }
     }
-
-    /// A section title on the app page: a heading for VoiceOver's rotor, free to wrap at large text sizes.
-    func detailSectionTitle() -> some View {
-        font(.title2.bold())
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityAddTraits(.isHeader)
-    }
 }
 
 extension Animation {

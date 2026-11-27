@@ -12,13 +12,12 @@ struct AppShelf: View {
 
     var body: some View {
         if !apps.isEmpty {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(title)
-                    .detailSectionTitle()
+            VStack(alignment: .leading, spacing: AppSpacing.cozy) {
+                SectionHeader(title)
                     .padding(.horizontal, inset)
 
                 ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: 14) {
+                    LazyHStack(alignment: .top, spacing: AppSpacing.standard) {
                         ForEach(apps) { app in
                             AppShelfCard(app: app, source: source)
                         }

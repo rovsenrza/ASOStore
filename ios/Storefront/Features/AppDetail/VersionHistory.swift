@@ -11,9 +11,9 @@ struct VersionHistory: View {
             Button {
                 withAnimation(.detailReveal(reduceMotion: reduceMotion)) { isExpanded.toggle() }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: AppSpacing.compact) {
                     Text("История версий")
-                        .font(.body.weight(.medium))
+                        .font(.bodyText.weight(.medium))
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.down")
@@ -21,7 +21,8 @@ struct VersionHistory: View {
                         .rotationEffect(.degrees(isExpanded ? 180 : 0))
                         .accessibilityHidden(true)
                 }
-                .padding(.vertical, 13)
+                .padding(.vertical, AppSpacing.compact)
+                .frame(minHeight: 44)
                 .contentShape(.rect)
             }
             .accessibilityValue(isExpanded ? "Развёрнуто" : "Свёрнуто")
@@ -34,12 +35,12 @@ struct VersionHistory: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .background(AppPalette.elevated, in: .rect(cornerRadius: 20, style: .continuous))
+        .padding(.horizontal, AppSpacing.standard)
+        .background(AppPalette.surface, in: AppRadius.shape(AppRadius.card))
     }
 
     private func row(_ version: AppVersion) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: AppSpacing.tight) {
             // Version and date side by side, or stacked when the text is too large for one line.
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
@@ -54,30 +55,30 @@ struct VersionHistory: View {
             }
             if version.notes.isEmpty {
                 Text("Без описания изменений")
-                    .font(.subheadline)
-                    .foregroundStyle(.tertiary)
+                    .font(.rowSubtitle)
+                    .foregroundStyle(.secondary)
             } else {
                 Text(version.notes)
-                    .font(.subheadline)
+                    .font(.rowSubtitle)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 13)
+        .padding(.vertical, AppSpacing.cozy)
         .accessibilityElement(children: .combine)
     }
 
     private func title(_ version: AppVersion) -> some View {
         Text("Версия \(version.version)")
-            .font(.subheadline.weight(.semibold))
+            .font(.rowSubtitle.weight(.semibold))
     }
 
     @ViewBuilder
     private func date(_ version: AppVersion) -> some View {
         if let releasedAt = version.releasedAt {
             Text(AppDetailFormat.fullDate(releasedAt))
-                .font(.subheadline)
+                .font(.rowSubtitle)
                 .foregroundStyle(.secondary)
         }
     }

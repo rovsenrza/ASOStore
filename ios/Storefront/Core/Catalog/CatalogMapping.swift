@@ -68,7 +68,8 @@ extension StoreApp {
             privacyURL: Self.link(detail.privacyUrl),
             publisherURL: Self.link(detail.publisher.website),
             buildNumber: detail.latestVersion?.buildNumber ?? "",
-            updatedAt: detail.latestVersion?.releasedAt ?? detail.versions?.first?.releasedAt,
+            // The same date a list row shows for this app (bug 8): published, else released.
+            updatedAt: detail.latestVersion?.publishedAt ?? detail.latestVersion?.releasedAt ?? detail.versions?.first?.releasedAt,
             downloads: detail.downloads.flatMap { $0 > 0 ? $0 : nil },
             shareURL: Self.link(detail.shareUrl),
             versions: (detail.versions ?? []).map(AppVersion.init),
