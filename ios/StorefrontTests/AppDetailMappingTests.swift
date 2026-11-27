@@ -218,7 +218,8 @@ struct AppDetailMappingTests {
         let now = try #require(app.updatedAt).addingTimeInterval(15 * 86_400)
         let facts = AppFact.facts(for: app, now: now)
 
-        #expect(facts.map(\.kind) == [.downloads, .age, .category, .size, .version, .compatibility, .updated])
+        // The App Store's strip: popularity, age, category, developer, size.
+        #expect(facts.map(\.kind) == [.downloads, .age, .category, .developer, .size])
 
         let downloads = try #require(facts.first)
         #expect(downloads.value == "1,2 тыс.")
@@ -229,10 +230,8 @@ struct AppDetailMappingTests {
         #expect(category.symbol == "checkmark.circle.fill")
         #expect(category.caption == "Продуктивность")
 
-        #expect(facts[4].value == "3.4.0")
-        #expect(facts[5].value == "iOS 17+")
-        #expect(facts[5].spoken == "iOS 17 и новее")
-        #expect(facts[6].spoken == "2 недели назад")
+        #expect(facts[3].symbol == "person.crop.square")
+        #expect(facts[3].caption == app.developer)
     }
 
     @Test func factsLeaveOutWhatIsUnknown() throws {
@@ -242,7 +241,7 @@ struct AppDetailMappingTests {
             data["versions"] = nil
         })
 
-        #expect(AppFact.facts(for: app).map(\.kind) == [.age, .category])
+        #expect(AppFact.facts(for: app).map(\.kind) == [.age, .category, .developer])
     }
 
     @Test func informationRows() throws {
