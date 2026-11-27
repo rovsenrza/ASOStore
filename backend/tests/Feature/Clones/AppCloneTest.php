@@ -5,7 +5,9 @@ use App\Models\CatalogApp;
 use App\Models\Device;
 use App\Models\User;
 use Illuminate\Database\QueryException;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     $this->user = User::factory()->create();
@@ -49,4 +51,27 @@ it('numbers each device and app separately', function () {
 
     expect(AppClone::nextFor($this->device, $other, $this->user, 'B')->number)->toBe(2)
         ->and(AppClone::nextFor($otherDevice, $this->catalogApp, $this->user, 'C')->number)->toBe(2);
+});
+
+it('runs its migrations again, completes a partial run, and restricts deleting a clone that has builds', function () {
+    $create = require database_path('migrations/2026_11_27_100000_create_app_clones.php');
+    $rebrand = require database_path('migrations/2026_11_27_100100_signed_builds_rebrand.php');
+
+    // Already applied: a second run is a no-op.
+    $create->up();
+    $rebrand->up();
+    expect(collect(Schema::getForeignKeys('signed_builds'))->where('columns', ['app_clone_id'])->count())->toBe(1)
+        ->and(collect(Schema::getForeignKeys('installations'))->where('columns', ['app_clone_id'])->count())->toBe(1)
+        ->and(Schema::hasColumns('signed_builds', ['app_clone_id', 'rebrand_name', 'rebrand_icon_sha256']))->toBeTrue();
+
+    // A partial earlier run (the column there, its foreign key not) is completed.
+    $rebrand->down();
+    $create->down();
+    Schema::table('signed_builds', fn (Blueprint $table) => $table->unsignedBigInteger('app_clone_id')->nullable());
+    $create->up();
+    $rebrand->up();
+    $keys = collect(Schema::getForeignKeys('signed_builds'))->where('columns', ['app_clone_id']);
+    expect($keys->count())->toBe(1)
+        ->and(strtolower((string) $keys->first()['on_delete']))->toBe('restrict')
+        ->and(strtolower((string) collect(Schema::getForeignKeys('installations'))->firstWhere('columns', ['app_clone_id'])['on_delete']))->toBe('set null');
 });
