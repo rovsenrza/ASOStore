@@ -180,9 +180,9 @@ struct CategoryShelf: View {
                 // Two rows. Columns, not a LazyHGrid: a tile's height follows its text, so nothing
                 // clips at large type sizes, and a grid row cannot grow with its content.
                 LazyHStack(alignment: .top, spacing: AppSpacing.compact) {
-                    ForEach(columns.indices, id: \.self) { index in
+                    ForEach(columns, id: \.first?.id) { column in
                         VStack(spacing: AppSpacing.compact) {
-                            ForEach(columns[index]) { category in
+                            ForEach(column) { category in
                                 NavigationLink(value: category) {
                                     CategoryTile(category: category)
                                 }
@@ -196,7 +196,9 @@ struct CategoryShelf: View {
                         }
                     }
                 }
+                .scrollTargetLayoutCompat()
             }
+            .viewAlignedScrolling()
             .scrollIndicators(.hidden)
             .horizontalContentMargins(AppSpacing.standard)
         }
@@ -213,13 +215,14 @@ struct CategoryShelf: View {
 
 private struct CategoryTile: View {
     let category: StoreCategory
+    @ScaledMetric(relativeTo: .title3) private var glyphWidth = 28.0
 
     var body: some View {
         HStack(spacing: AppSpacing.cozy) {
             Image(systemName: category.systemImage)
                 .font(.title3)
                 .foregroundStyle(AppPalette.accent)
-                .frame(width: 28)
+                .frame(width: glyphWidth)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 Text(category.title)
