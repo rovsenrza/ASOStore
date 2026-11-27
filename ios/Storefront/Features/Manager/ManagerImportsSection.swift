@@ -1,40 +1,28 @@
 import SwiftUI
 
-/// «Мои импорты»: uploads running on this device, then the customer's imports from the server.
+/// The customer's imports as rows: uploads running on this device, then the imports on the
+/// server (redesign spec §4.4). The «Импорт IPA» title is the caller's.
 struct ManagerImportsSection: View {
     @EnvironmentObject private var imports: ImportCenter
 
     var body: some View {
-        if !(imports.uploads.isEmpty && imports.visibleImports.isEmpty) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Мои импорты")
-                        .font(.title2.weight(.bold))
-                    Spacer()
-                    Text("\(imports.uploads.count + imports.visibleImports.count)")
-                        .font(.headline)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, AppSpacing.standard)
-
-                LazyVStack(spacing: 0) {
-                    ForEach(imports.uploads) { upload in
-                        UploadRow(upload: upload)
-                        Divider().padding(.leading, 76)
-                    }
-                    ForEach(imports.visibleImports) { item in
-                        ImportRow(item: item)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                        Divider().padding(.leading, 76)
-                    }
-                }
-                .padding(.horizontal, AppSpacing.standard)
-                .animation(Motion.state, value: imports.visibleImports)
+        VStack(spacing: 0) {
+            ForEach(Array(imports.uploads.enumerated()), id: \.element.id) { index, upload in
+                if index > 0 { RowSeparator() }
+                UploadRow(upload: upload)
+            }
+            ForEach(Array(imports.visibleImports.enumerated()), id: \.element.id) { index, item in
+                if index > 0 || !imports.uploads.isEmpty { RowSeparator() }
+                ImportRow(item: item)
+                    .transition(.opacity)
             }
         }
+        .padding(.horizontal, AppSpacing.standard)
+        .animation(Motion.state, value: imports.visibleImports)
     }
 }
 
+/// A 60 pt `fill` tile with an `accent` glyph: an import has no icon of its own.
 private struct ImportIcon: View {
     var symbol = "shippingbox.fill"
     var tint: Color = AppPalette.accent
@@ -42,9 +30,9 @@ private struct ImportIcon: View {
     var body: some View {
         Image(systemName: symbol)
             .font(.title2)
-            .foregroundStyle(.white)
-            .frame(width: 62, height: 62)
-            .background(tint.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .foregroundStyle(tint)
+            .frame(width: IconSize.row, height: IconSize.row)
+            .background(AppPalette.fill, in: AppRadius.shape(AppRadius.icon(IconSize.row)))
             .accessibilityHidden(true)
     }
 }
@@ -53,67 +41,61 @@ private struct ImportIcon: View {
 private struct UploadRow: View {
     let upload: ImportCenter.Upload
     @EnvironmentObject private var imports: ImportCenter
+    @ScaledMetric(relativeTo: .subheadline) private var slotWidth = 92.0
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 14) {
-            ImportIcon(symbol: "arrow.up.doc.fill")
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(upload.name)
-                    .font(.body.weight(.medium))
-                    .lineLimit(1)
-                Text(status)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(isFailed ? .red : .secondary)
-                    .lineLimit(2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if isFailed {
-                Button("Повторить") { imports.retry(upload.id) }
-                    .font(.subheadline.weight(.bold))
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 34)
-                    .glassCapsule()
-                    .buttonStyle(PressableStyle(scale: 0.94))
-            } else {
-                HStack(spacing: 7) {
-                    ProgressRing(progress: upload.progress, lineWidth: 2.5)
-                        .frame(width: 15, height: 15)
-                    AnimatedPercent(value: upload.progress)
-                        .font(.footnote.weight(.bold))
-                }
-                .foregroundStyle(AppPalette.accent)
-                .tint(AppPalette.accent)
-                .padding(.horizontal, 12)
-                .frame(minWidth: 88, minHeight: 34)
-                .glassCapsule()
-                .animation(.linear(duration: 0.3), value: upload.progress)
-            }
+        AppRowLayout(title: upload.name, status: status) {
+            ImportIcon(
+                symbol: isFailed ? "exclamationmark.triangle.fill" : "arrow.up.doc.fill",
+                tint: isFailed ? AppPalette.warning : AppPalette.accent
+            )
+        } trailing: {
+            trailing
         }
-        .frame(minHeight: 82)
         .contextMenu {
-            Button("Отменить импорт", systemImage: "xmark", role: .destructive) {
-                Task { await imports.cancel(upload.id) }
-            }
+            Button("Отменить импорт", systemImage: "xmark", role: .destructive) { cancel() }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityAction(named: "Отменить импорт") {
-            Task { await imports.cancel(upload.id) }
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        if isFailed {
+            // The capsule is the button's own style, so the whole capsule is the hit area.
+            Button("Повторить") { imports.retry(upload.id) }
+                .buttonStyle(.capsule(.tinted))
+                .accessibilityLabel("Повторить \(upload.name)")
+        } else {
+            ProgressRing(progress: upload.progress, lineWidth: 3)
+                .frame(width: 24, height: 24)
+                .frame(minWidth: slotWidth, minHeight: 44, alignment: dynamicTypeSize.stacksRows ? .leading : .center)
+                .animation(.linear(duration: 0.3), value: upload.progress)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Загрузка \(upload.name)")
+                .accessibilityValue("\(percent) %")
+                .accessibilityAction(named: "Отменить импорт") { cancel() }
         }
+    }
+
+    private func cancel() {
+        Task { await imports.cancel(upload.id) }
     }
 
     private var isFailed: Bool {
         if case .failed = upload.phase { true } else { false }
     }
 
-    private var status: String {
+    private var percent: Int {
+        Int((upload.progress * 100).rounded())
+    }
+
+    private var status: RowStatus {
         switch upload.phase {
-        case .checking: "Подготовка файла…"
-        case .uploading: "Загрузка на сервер"
-        case .finishing: "Завершение загрузки…"
-        case .paused: "Пауза — продолжится в приложении"
-        case .failed(let reason): reason
+        case .checking: RowStatus(text: "Подготовка файла…", tone: .neutral)
+        case .uploading: RowStatus(text: "Загрузка на сервер · \(percent) %", tone: .neutral)
+        case .finishing: RowStatus(text: "Завершение загрузки…", tone: .neutral)
+        case .paused: RowStatus(text: "Пауза — продолжится в приложении", tone: .neutral)
+        case .failed(let reason): RowStatus(text: reason, tone: .negative)
         }
     }
 }
@@ -130,40 +112,19 @@ private struct ImportRow: View {
         installations.installations[item.id]?.installState
     }
 
+    private var isPreparing: Bool {
+        if case .preparing = installState { true } else { false }
+    }
+
     var body: some View {
-        HStack(spacing: 14) {
-            ImportIcon(symbol: item.isFailed ? "exclamationmark.triangle.fill" : "shippingbox.fill",
-                       tint: item.isFailed ? .orange : AppPalette.accent)
-                .overlay(alignment: .bottomTrailing) {
-                    if installState == .delivered {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(.white, AppPalette.success)
-                            .offset(x: 5, y: 5)
-                    }
-                }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.name)
-                    .font(.body.weight(.medium))
-                    .lineLimit(1)
-                if !details.isEmpty {
-                    Text(details)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Text(statusText)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(statusColor)
-                    .lineLimit(3)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
+        AppRowLayout(title: item.name, status: status, meta: details) {
+            ImportIcon(
+                symbol: item.isFailed ? "exclamationmark.triangle.fill" : "shippingbox.fill",
+                tint: item.isFailed ? AppPalette.warning : AppPalette.accent
+            )
+        } trailing: {
             trailing
         }
-        .frame(minHeight: 82)
-        .contentShape(Rectangle())
         .contextMenu {
             Button("Удалить импорт", systemImage: "trash", role: .destructive) { confirmsDelete = true }
         }
@@ -174,62 +135,30 @@ private struct ImportRow: View {
         } message: {
             Text("Файл будет удалён с сервера. Уже установленное приложение останется на iPhone, но переустановить его отсюда будет нельзя.")
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityAction(named: "Удалить импорт") { confirmsDelete = true }
     }
 
     @ViewBuilder
     private var trailing: some View {
-        if case .preparing(let progress) = installState {
-            SmoothedProgress(progress: progress) { shown, _ in
-                HStack(spacing: 7) {
-                    ProgressRing(progress: shown, lineWidth: 2.5)
-                        .frame(width: 15, height: 15)
-                    AnimatedPercent(value: shown)
-                        .font(.footnote.weight(.bold))
-                }
-                .foregroundStyle(AppPalette.accent)
-                .tint(AppPalette.accent)
-                .padding(.horizontal, 12)
-                .frame(minWidth: 88, minHeight: 34)
-                .glassCapsule()
-            }
-        } else if item.installable {
-            Button {
+        if isPreparing || item.installable {
+            InstallButton(state: installState ?? .get, isBusy: isWorking, subject: item.name) {
                 Task { await install() }
-            } label: {
-                Group {
-                    if isWorking {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Text("Установить")
-                    }
-                }
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(installState == .readyToInstall ? .white : AppPalette.accent)
-                .padding(.horizontal, 16)
-                .frame(minWidth: 88, minHeight: 34)
-                .modifier(InstallFace(ready: installState == .readyToInstall))
             }
-            .buttonStyle(PressableStyle(scale: 0.94))
-            .disabled(isWorking)
-            .accessibilityLabel("Установить \(item.name)")
+            .accessibilityAction(named: "Удалить импорт") { confirmsDelete = true }
         } else if item.isProcessing {
             ProgressView()
-                .frame(minWidth: 44, minHeight: 34)
+                .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel("Проверяется")
         } else if item.isFailed || item.isUnfinishedUpload {
             Button {
                 confirmsDelete = true
             } label: {
                 Image(systemName: "trash")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.red)
-                    .frame(width: 44, height: 34)
-                    .glassCapsule()
+                    .foregroundStyle(AppPalette.negative)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(PressableStyle(scale: 0.94))
-            .accessibilityLabel("Удалить импорт")
+            .buttonStyle(RowPressStyle())
+            .accessibilityLabel("Удалить импорт \(item.name)")
         }
     }
 
@@ -249,46 +178,31 @@ private struct ImportRow: View {
         isWorking = false
     }
 
-    private var details: String {
-        [item.version.map { "v\($0)" }, item.sizeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }]
+    private var details: String? {
+        let text = [item.version.map { "v\($0)" }, item.sizeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }]
             .compactMap { $0 }.joined(separator: " · ")
+        return text.isEmpty ? nil : text
     }
 
-    private var statusText: String {
+    private var status: RowStatus {
         if item.isFailed {
-            return ImportCenter.failureText(for: item)
+            return RowStatus(text: ImportCenter.failureText(for: item), tone: .negative)
         }
         switch installState {
-        case .preparing: return "Подписываем для вашего iPhone"
-        case .readyToInstall: return "Готово к установке"
-        case .delivered: return "Загружено — проверьте экран «Домой»"
+        case .preparing: return RowStatus(text: "Подписываем для вашего iPhone", tone: .neutral)
+        case .readyToInstall: return RowStatus(text: "Готово к установке", tone: .positive)
+        case .delivered: return RowStatus(text: "Загружено — проверьте экран «Домой»", tone: .neutral)
         default: break
         }
         switch item.status {
-        case "DOWNLOADING": return "Сервер скачивает файл…"
+        case "DOWNLOADING": return RowStatus(text: "Сервер скачивает файл…", tone: .neutral)
         case "UPLOADING" where item.isUploadingInBackground:
-            return "Загружается в фоне — \(Int(((item.uploadProgress ?? 0) * 100).rounded()))%"
-        case "UPLOADING": return "Загрузка прервана. Выберите этот файл снова — она продолжится с того же места."
-        case "PUBLISHED", "PROVENANCE_REVIEW", "READY": return "Проверено"
-        default: return "Проверяем файл…"
-        }
-    }
-
-    private var statusColor: Color {
-        if item.isFailed { return .red }
-        if item.installable || installState == .readyToInstall { return AppPalette.success }
-        return .secondary
-    }
-}
-
-private struct InstallFace: ViewModifier {
-    let ready: Bool
-
-    func body(content: Content) -> some View {
-        if ready {
-            content.glassCapsule(tint: AppPalette.success)
-        } else {
-            content.glassCapsule()
+            return RowStatus(text: "Загружается в фоне — \(Int(((item.uploadProgress ?? 0) * 100).rounded())) %", tone: .neutral)
+        case "UPLOADING":
+            return RowStatus(text: "Загрузка прервана. Выберите этот файл снова — она продолжится с того же места.", tone: .neutral)
+        case "PUBLISHED", "PROVENANCE_REVIEW", "READY":
+            return RowStatus(text: "Проверено", tone: item.installable ? .positive : .neutral)
+        default: return RowStatus(text: "Проверяем файл…", tone: .neutral)
         }
     }
 }
