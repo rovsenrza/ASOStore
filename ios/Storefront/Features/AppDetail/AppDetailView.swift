@@ -26,6 +26,8 @@ struct AppDetailView: View {
     @State private var clonesShown = false
     /// Bumped by the header's «Клон» button.
     @State private var cloneRequest = 0
+    /// Why «Клон» can't open the sheet here, shown as an alert.
+    @State private var cloneUnavailable: String?
     @Namespace private var screenshotZoom
 
     init(app: StoreApp) {
@@ -86,10 +88,17 @@ struct AppDetailView: View {
             if shown { clonesShown = true }
         }
         .navigationBarTitleDisplayMode(.inline)
+        // Over the artwork the bar is clear, as on the App Store; it comes back once the header scrolls away.
+        .toolbarBackground(app.featureImageURL != nil && !headerHidden ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 barTitle
             }
+        }
+        .alert("Клон", isPresented: Binding(get: { cloneUnavailable != nil }, set: { if !$0 { cloneUnavailable = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(cloneUnavailable ?? "")
         }
         .fullScreenCover(item: $viewer) { selection in
             ScreenshotViewer(urls: app.screenshots, selection: selection.index)
@@ -175,7 +184,7 @@ struct AppDetailView: View {
             if app.isPlaceholder {
                 AppDetailHeaderSkeleton(isLoading: loadError == nil)
             } else {
-                AppDetailHeader(app: app, onClone: clonesService == nil ? nil : { cloneRequest += 1 })
+                AppDetailHeader(app: app, onClone: { requestClone() })
             }
         }
         .onGeometryChange(for: Bool.self) { proxy in
@@ -183,6 +192,19 @@ struct AppDetailView: View {
             barBottom > 0 && proxy.frame(in: .global).maxY < barBottom
         } action: { hidden in
             withAnimation(.detailReveal(reduceMotion: reduceMotion)) { headerHidden = hidden }
+        }
+    }
+
+    // MARK: Clones
+
+    /// «Клон» is always on the page; when the sheet can't open yet it says why.
+    private func requestClone() {
+        if clonesService != nil {
+            cloneRequest += 1
+        } else if !CloneFeature.isOnThisDevice(installations.state(for: app)) {
+            cloneUnavailable = "Сначала установите приложение — клон создаётся из установленной копии."
+        } else {
+            cloneUnavailable = "Клоны для этого приложения пока недоступны на этом iPhone."
         }
     }
 
