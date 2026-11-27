@@ -75,6 +75,7 @@ extension StoreApp {
             versions: (detail.versions ?? []).map(AppVersion.init),
             related: Self.shelf(detail.related, excluding: [detail.id])
         )
+        clonesEnabled = detail.clonesEnabled ?? false
         // Nothing to call "the publisher" when the listing has none.
         if hasKnownDeveloper {
             moreFromPublisher = Self.shelf(detail.moreFromPublisher, excluding: Set(related.map(\.id)).union([detail.id]))

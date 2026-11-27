@@ -44,6 +44,8 @@ struct StoreApp: Identifiable, Hashable {
     var related: [StoreApp] = []
     /// «Ещё от издателя».
     var moreFromPublisher: [StoreApp] = []
+    /// `clones_enabled` of the app detail: the page may offer clones (false when absent).
+    var clonesEnabled = false
 }
 
 extension StoreApp {

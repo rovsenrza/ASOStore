@@ -101,6 +101,9 @@ nonisolated struct AppDetailDTO: Codable, Hashable, Sendable, Identifiable {
     var moreFromPublisher: [AppSummaryDTO]?
     /// Newest first, a handful at most.
     var versions: [VersionDTO]?
+    /// Whether the clones section may be offered for the calling device (false for the storefront
+    /// app and apps that cannot be cloned, and while clones are off for the device).
+    var clonesEnabled: Bool?
 }
 
 nonisolated extension AppDetailDTO {
@@ -131,6 +134,7 @@ nonisolated extension AppDetailDTO {
         related = ((try? container.decodeIfPresent(LossyList<AppSummaryDTO>.self, forKey: .related)) ?? nil)?.elements
         moreFromPublisher = ((try? container.decodeIfPresent(LossyList<AppSummaryDTO>.self, forKey: .moreFromPublisher)) ?? nil)?.elements
         versions = ((try? container.decodeIfPresent(LossyList<VersionDTO>.self, forKey: .versions)) ?? nil)?.elements
+        clonesEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .clonesEnabled)) ?? nil
     }
 }
 

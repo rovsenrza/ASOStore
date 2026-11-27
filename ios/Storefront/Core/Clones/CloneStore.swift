@@ -3,10 +3,11 @@ import Combine
 
 /// The clones of one app, for one app page: the list, what is in flight, and the actions on it.
 ///
-/// Clone installs are followed here, keyed by clone ID, and not through `InstallationCoordinator`:
-/// the coordinator keys everything by `app.id`, so a clone's installation (same app ID) would
-/// replace the app's own. While a clone is `preparing`, or after its install link was opened, the
-/// store asks the list again every `pollInterval`.
+/// Clone installs are followed here, keyed by clone ID: the list answers with every clone's state at
+/// once, so one poll of it covers them all. (`InstallationCoordinator` keys by install target, so a
+/// clone's installation that reaches it does not replace the app's own either.) While a clone is
+/// `preparing`, or after its install link was opened, the store asks the list again every
+/// `pollInterval`.
 @MainActor
 final class CloneStore: ObservableObject {
     nonisolated static let maxNameLength = 30
@@ -116,11 +117,18 @@ final class CloneStore: ObservableObject {
         let newName = trimmed == clone.name ? nil : trimmed
         guard newName != nil || icon.isChange else { return }
         let updated = try await perform { try await self.service.update(cloneID: clone.id, name: newName, icon: icon, idempotencyKey: self.makeKey()) }
-        // The server's word on the state is the list's; a rename does not change it.
-        var merged = updated
-        merged.installState = clones.first { $0.id == clone.id }?.installState ?? updated.installState
-        merged.installationID = clones.first { $0.id == clone.id }?.installationID ?? updated.installationID
-        upsert(merged)
+        // The server's word on the state is the list's; a rename does not change it. The response is
+        // the clone alone, so the app ID stays the store's.
+        let current = clones.first { $0.id == clone.id }
+        upsert(AppClone(
+            id: updated.id,
+            appID: appID,
+            number: updated.number,
+            name: updated.name,
+            iconURL: updated.iconURL,
+            installState: current?.installState ?? updated.installState,
+            installationID: current?.installationID ?? updated.installationID
+        ))
     }
 
     /// «Убрать из списка».

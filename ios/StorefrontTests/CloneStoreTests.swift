@@ -270,7 +270,8 @@ struct CloneStoreTests {
          "preparation":{"stage":"DELIVERABLE","progress":1.0},"delivered_at":null,"updated_at":null,
          "clone":{"id":"c7","number":4,"display_name":"Работа","icon_url":"https://cdn.example/c7.png"}}
         """
-        let clone = AppClone(try JSONDecoder.api.decode(PreparedCloneDTO.self, from: Data(json.utf8)), appID: "a1")
+        let clone = try #require(AppClone(try JSONDecoder.api.decode(InstallationDTO.self, from: Data(json.utf8))))
+        #expect(clone.appID == "a1")
 
         #expect(clone.id == "c7")
         #expect(clone.number == 4)

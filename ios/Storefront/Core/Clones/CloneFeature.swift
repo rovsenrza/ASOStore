@@ -2,27 +2,31 @@ import UIKit
 
 /// Where the clones feature gets its service, and whether a page may show it.
 enum CloneFeature {
-    /// The service for this launch. nil (Release, or DEBUG without `-clonesMock`): the clones
-    /// section does not exist. The live service is wired here when the backend ships.
-    static func defaultService() -> (any CloneService)? {
+    /// The service for this launch: the backend's (`LiveCloneService` on `api`), or in DEBUG with
+    /// `-clonesMock` the in-memory mock (`-clonesMockSeeded`: with three clones of the demo app).
+    static func service(api: APIClient) -> any CloneService {
         #if DEBUG
-        let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("-clonesMock") {
-            return MockCloneService.shared(seeded: arguments.contains("-clonesMockSeeded"))
+        if usesMock {
+            return MockCloneService.shared(seeded: ProcessInfo.processInfo.arguments.contains("-clonesMockSeeded"))
         }
         #endif
-        return nil
+        return LiveCloneService(api: api)
     }
 
-    /// `clones_enabled` of the app detail response: false for the storefront app and apps that
-    /// cannot be cloned. `StoreApp` does not carry the flag yet (the detail DTO and mapping are
-    /// outside package 5); until it does, the mock enables one demo app and nothing else is enabled.
+    #if DEBUG
+    /// `-clonesMock`: the mock service, which enables one demo app whatever its detail says.
+    static var usesMock: Bool {
+        ProcessInfo.processInfo.arguments.contains("-clonesMock")
+    }
+    #endif
+
+    /// `clones_enabled` of the app detail response: false for the storefront app, apps that cannot be
+    /// cloned, and while clones are off for this device. Under `-clonesMock` the mock's demo app too.
     static func clonesEnabled(for app: StoreApp) -> Bool {
         #if DEBUG
-        return MockCloneService.isEnabled(appID: app.id)
-        #else
-        return false
+        if usesMock, MockCloneService.isEnabled(appID: app.id) { return true }
         #endif
+        return app.clonesEnabled
     }
 
     /// The clones section needs the app on this device: delivered, or delivered with an update.

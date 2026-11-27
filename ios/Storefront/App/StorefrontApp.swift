@@ -24,6 +24,7 @@ struct StorefrontApp: App {
     @StateObject private var router: AppRouter
     @StateObject private var installations: InstallationCoordinator
     @StateObject private var imports: ImportCenter
+    private let cloneService: any CloneService
     private let handoff = PortalHandoff()
 
     init() {
@@ -35,6 +36,7 @@ struct StorefrontApp: App {
         #endif
         let apiClient = APIClient.configured()
         self.apiClient = apiClient
+        cloneService = CloneFeature.service(api: apiClient)
         _session = StateObject(wrappedValue: SessionStore(api: apiClient))
         let router = AppRouter()
         _router = StateObject(wrappedValue: router)
@@ -77,6 +79,7 @@ struct StorefrontApp: App {
                 .tint(AppPalette.accent)
                 .environment(\.apiClient, apiClient)
                 .environment(\.catalog, CatalogRepository(api: apiClient, cache: .catalog))
+                .environment(\.cloneService, cloneService)
                 .environmentObject(session)
                 .environmentObject(router)
                 .environmentObject(installations)

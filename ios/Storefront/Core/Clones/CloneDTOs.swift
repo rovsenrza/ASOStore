@@ -26,7 +26,7 @@ nonisolated struct CloneInstallationDTO: Codable, Hashable, Sendable {
     let installation: InstallationDTO
 }
 
-extension AppClone {
+nonisolated extension AppClone {
     init(_ dto: CloneDTO, appID: String) {
         self.init(
             id: dto.id,
@@ -48,33 +48,19 @@ extension AppClone {
     }
 }
 
-/// `POST /clones/{clone}/prepare` answers with the installation only; its `clone` says which clone.
-/// (`InstallationDTO` does not decode `clone` yet, so the same payload is read twice.)
-nonisolated struct PreparedCloneDTO: Decodable, Hashable, Sendable {
-    let installation: InstallationDTO
-    let clone: CloneRefDTO
-
-    private enum CodingKeys: String, CodingKey {
-        case clone
-    }
-
-    init(from decoder: any Decoder) throws {
-        installation = try InstallationDTO(from: decoder)
-        clone = try decoder.container(keyedBy: CodingKeys.self).decode(CloneRefDTO.self, forKey: .clone)
-    }
-}
-
-extension AppClone {
-    init(_ dto: PreparedCloneDTO, appID: String) {
+nonisolated extension AppClone {
+    /// The clone an installation is for (`POST /clones/{clone}/prepare` answers with the installation
+    /// only; its `clone` names the clone). nil for an app's own installation.
+    init?(_ installation: InstallationDTO) {
+        guard let ref = installation.clone else { return nil }
         self.init(
-            id: dto.clone.id,
-            appID: appID,
-            number: dto.clone.number,
-            name: dto.clone.displayName,
-            iconURL: dto.clone.iconUrl,
-            installState: dto.installation.installState,
-            installationID: dto.installation.id
+            id: ref.id,
+            appID: installation.app.id,
+            number: ref.number,
+            name: ref.displayName,
+            iconURL: ref.iconUrl,
+            installState: installation.installState,
+            installationID: installation.id
         )
     }
 }
-

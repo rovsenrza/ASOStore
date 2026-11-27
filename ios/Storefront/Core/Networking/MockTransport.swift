@@ -28,6 +28,7 @@ nonisolated struct MockTransport: HTTPTransport {
             case (_, "activation", "redeem"): return "activation-redeem"
             case ("storefront", "claims", "redeem"): return "storefront-claim-redeem"
             case ("apps", _, "prepare"): return "installation-preparing"
+            case ("apps", _, "clones"): return "clone-created"
             case ("installations", _, "authorize"): return "install-link"
             default: return nil
             }
@@ -45,6 +46,7 @@ nonisolated struct MockTransport: HTTPTransport {
         case (_, "storefront", "status"): return "storefront-status-signed-out"
         case (_, _, "apps"): return "apps-list"
         case ("apps", _, "versions"): return "app-versions"
+        case ("apps", _, "clones"): return "clones-list"
         case (_, "apps", _): return "app-detail"
         default: return nil
         }
