@@ -55,17 +55,15 @@ private struct CapsuleButtonBody: View {
                     .contentShape(Capsule())
             }
         }
-        .scaleEffect(configuration.isPressed ? 0.9 : 1)
+        .scaleEffect(configuration.isPressed ? 0.95 : 1)
         .opacity(isEnabled ? 1 : style.disabledOpacity)
-        .shadow(color: style.kind == .filled ? AppPalette.brandDeep.opacity(configuration.isPressed ? 0.15 : 0.35) : .clear,
-                radius: configuration.isPressed ? 4 : 10, y: configuration.isPressed ? 2 : 6)
         .animation(Motion.press, value: configuration.isPressed)
         .pressHaptic(configuration.isPressed)
     }
 
     /// Filled buttons wear the logo's gradient; the rest a flat tint.
     private var backgroundStyle: AnyShapeStyle {
-        if style.kind == .filled { return AnyShapeStyle(AppPalette.brandGradient) }
+        if style.kind == .filled { return AnyShapeStyle(AppPalette.accentFill) }
         return AnyShapeStyle(style.background ?? AppPalette.fill)
     }
 

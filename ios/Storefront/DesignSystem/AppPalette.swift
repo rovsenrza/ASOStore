@@ -10,18 +10,20 @@ enum AppPalette {
     // MARK: Surfaces
 
     /// Every screen background: white, true black in dark mode.
-    static let canvas = dynamic(light: 0xF2F6FE, dark: 0x060A14)
+    static let canvas = dynamic(light: 0xF6F4EF, dark: 0x12110F)
     /// Cards, banners, info blocks.
-    static let surface = dynamic(light: 0xFFFFFF, dark: 0x0F1830)
+    static let surface = dynamic(light: 0xFFFFFF, dark: 0x1D1C19)
     /// Tinted buttons, chips, the search field, skeletons, the icon placeholder.
-    static let fill = dynamic(light: 0xE2ECFE, dark: 0x1A2A4C)
+    static let fill = dynamic(light: 0xECE9E2, dark: 0x2B2925)
     /// Hairlines and the icon border.
-    static let separator = Color(.separator)
+    static let separator = dynamic(light: 0xDDD8CE, dark: 0x34322D)
+    /// Warm near-black for titles and numbers, never #000.
+    static let ink = dynamic(light: 0x1B1A17, dark: 0xF2EFE8)
 
     // MARK: Accent
 
     /// Text and glyphs of actions, selection, links, progress (the `AccentColor` asset).
-    static let accent = dynamic(light: 0x0A5CF0, dark: 0x4FB8FF)
+    static let accent = dynamic(light: 0x0A5CF0, dark: 0x5AA8FF)
     /// Background of filled buttons and selected chips. Separate from `accent` because white
     /// text on the dark-mode accent (#4F8DFF) is only 3.3:1; #2A66E8 gives 5.0:1.
     static let accentFill = dynamic(light: 0x0A5CF0, dark: 0x1E6BF5)

@@ -263,7 +263,6 @@ struct CatalogAppList: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 300 : 150), spacing: AppSpacing.cozy)], spacing: AppSpacing.cozy) {
                     ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
                         IconCard(app: app, source: source, meta: meta, width: nil)
-                            .popIn(index % 12)
                             .onAppear {
                                 Task { await model.loadMore(after: app, catalog) }
                             }

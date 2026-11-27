@@ -8,7 +8,7 @@ enum AppRadius {
     /// Search field, banners, text fields.
     static let control = 12.0
     /// Cards, info blocks, screenshots, the featured card.
-    static let card = 26.0
+    static let card = 22.0
 
     /// App icons, always through `AppIconView`.
     static func icon(_ size: Double) -> Double {
