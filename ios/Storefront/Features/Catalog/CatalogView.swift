@@ -256,8 +256,9 @@ struct CatalogAppList: View {
                 .transition(.opacity)
         case .loaded(let apps):
             LazyVStack(spacing: 0) {
-                ForEach(apps) { app in
+                ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
                     StoreAppRow(app: app, source: source, meta: meta)
+                        .popIn(index)
                         .onAppear {
                             Task { await model.loadMore(after: app, catalog) }
                         }

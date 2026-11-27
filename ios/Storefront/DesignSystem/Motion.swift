@@ -4,7 +4,7 @@ import SwiftUI
 /// so motion follows the gesture instead of a clock.
 enum Motion {
     /// Press feedback: quick, a little bounce.
-    static let press = Animation.spring(response: 0.26, dampingFraction: 0.7)
+    static let press = Animation.spring(response: 0.3, dampingFraction: 0.55)
     /// A control changing what it shows (install → progress → ready).
     static let state = Animation.spring(response: 0.42, dampingFraction: 0.86)
     /// Content arriving on screen.
@@ -20,8 +20,10 @@ struct PressableStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1)
-            .opacity(configuration.isPressed ? 0.9 : 1)
+            .rotation3DEffect(.degrees(configuration.isPressed ? 4 : 0), axis: (x: 1, y: 0, z: 0), perspective: 0.5)
+            .brightness(configuration.isPressed ? -0.03 : 0)
             .animation(Motion.press, value: configuration.isPressed)
+            .pressHaptic(configuration.isPressed)
     }
 }
 
@@ -29,7 +31,8 @@ struct PressableStyle: ButtonStyle {
 struct RowPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(configuration.isPressed ? 0.55 : 1)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(Motion.press, value: configuration.isPressed)
     }
 }

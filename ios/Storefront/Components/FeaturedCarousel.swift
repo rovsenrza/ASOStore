@@ -14,6 +14,7 @@ struct FeaturedCarousel: View {
                 ForEach(apps) { app in
                     FeaturedCard(app: app, eyebrow: title)
                         .frame(maxHeight: .infinity)
+                        .carouselDepth()
                         // The next card peeks 8 pt past the gap.
                         .horizontalContainerWidth(margin: AppSpacing.standard) { width in apps.count > 1 ? width - 24 : width }
                 }
@@ -65,7 +66,7 @@ struct FeaturedCard: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(eyebrow). \(app.name). \(subtitle)")
         }
-        .buttonStyle(PressableStyle(scale: 0.98))
+        .buttonStyle(PressableStyle(scale: 0.95))
         .overlay(alignment: .bottomLeading) {
             AppActionButton(app: app)
                 .environment(\.installButtonOnSurface, true)
@@ -77,15 +78,21 @@ struct FeaturedCard: View {
             // The logo's language: its deep-to-sky gradient and two soft white pills.
             ZStack {
                 AppPalette.brandGradient
-                Capsule().fill(.white.opacity(0.12)).frame(width: 220, height: 64)
+                Capsule().fill(.white.opacity(0.14)).frame(width: 220, height: 64)
                     .rotationEffect(.degrees(-60)).offset(x: 120, y: -40)
-                Capsule().fill(.white.opacity(0.08)).frame(width: 260, height: 64)
+                    .floating(10, period: 4.2)
+                Capsule().fill(.white.opacity(0.09)).frame(width: 260, height: 64)
                     .rotationEffect(.degrees(60)).offset(x: 150, y: 70)
+                    .floating(8, period: 5.0, delay: 0.8)
+                Capsule().fill(.white.opacity(0.07)).frame(width: 200, height: 56)
+                    .offset(x: 60, y: 120)
+                    .floating(6, period: 3.6, delay: 0.4)
             }
             .accessibilityHidden(true)
         }
+        .sheen()
         .clipShape(AppRadius.shape(AppRadius.card))
-        .shadow(color: AppPalette.brandDeep.opacity(0.25), radius: 18, y: 10)
+        .shadow(color: AppPalette.brandDeep.opacity(0.35), radius: 22, y: 14)
     }
 
     private var subtitle: String {
@@ -103,7 +110,9 @@ struct FeaturedCard: View {
             AppIconView(app: app, size: IconSize.hero)
                 .padding(4)
                 .background(.white.opacity(0.25), in: AppRadius.shape(AppRadius.icon(IconSize.hero) + 4))
-                .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
+                .shadow(color: .black.opacity(0.25), radius: 16, y: 10)
+                .rotation3DEffect(.degrees(-10), axis: (x: 1, y: 0.6, z: 0), perspective: 0.5)
+                .floating(5, period: 3.0)
                 .zoomSource(route, in: zoom)
 
             VStack(alignment: .leading, spacing: AppSpacing.tight) {

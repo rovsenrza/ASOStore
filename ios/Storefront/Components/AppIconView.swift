@@ -23,9 +23,17 @@ struct AppIconView: View {
         .frame(width: size, height: size)
         .clipShape(AppRadius.shape(AppRadius.icon(size)))
         .overlay {
+            // Glass: light falls from the top-left like on the logo's pills.
             AppRadius.shape(AppRadius.icon(size))
-                .strokeBorder(AppPalette.separator, lineWidth: 0.5)
+                .fill(LinearGradient(colors: [.white.opacity(0.28), .clear, .black.opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .allowsHitTesting(false)
         }
+        .overlay {
+            AppRadius.shape(AppRadius.icon(size))
+                .strokeBorder(LinearGradient(colors: [.white.opacity(0.55), AppPalette.separator], startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
+        }
+        // Lifted off the page.
+        .shadow(color: app.artwork.color.opacity(0.28), radius: size * 0.12, y: size * 0.08)
         .accessibilityHidden(true)
     }
 

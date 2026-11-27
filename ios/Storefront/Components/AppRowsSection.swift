@@ -25,6 +25,7 @@ struct AppRowsSection: View {
                         VStack(spacing: 0) {
                             ForEach(Array(columns[index].enumerated()), id: \.element.id) { row, app in
                                 StoreAppRow(app: app, source: title, meta: meta)
+                                    .popIn(index * 3 + row)
                                 if row < columns[index].count - 1 {
                                     RowSeparator()
                                 }
@@ -67,6 +68,7 @@ struct AppListView: View {
             LazyVStack(spacing: 0) {
                 ForEach(Array(route.apps.enumerated()), id: \.element.id) { index, app in
                     StoreAppRow(app: app, source: "all-\(route.title)", meta: route.meta)
+                        .popIn(index)
                     if index < route.apps.count - 1 {
                         RowSeparator()
                     }
