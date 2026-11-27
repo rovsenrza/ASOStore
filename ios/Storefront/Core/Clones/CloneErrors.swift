@@ -12,9 +12,13 @@ extension ErrorCode {
 /// Russian wording for what can go wrong with a clone.
 nonisolated enum CloneError {
     static let fallback = "Не получилось создать клон. Попробуйте ещё раз."
+    static let saveFallback = "Не получилось сохранить изменения. Попробуйте ещё раз."
+    static let removeFallback = "Не получилось убрать клон. Попробуйте ещё раз."
+    static let installFallback = "Не получилось установить клон. Попробуйте ещё раз."
 
-    /// Line for the sheet or the section. 422 shows the server's field messages.
-    static func message(for error: APIError) -> String {
+    /// Line for the sheet or the section. 422 shows the server's field messages; `fallback` says
+    /// what failed for an error with no wording of its own.
+    static func message(for error: APIError, fallback: String = CloneError.fallback) -> String {
         switch error.code {
         case .appNotInstalled:
             return "Сначала установите приложение на это устройство."

@@ -95,29 +95,9 @@ struct ClonesSection: View {
     }
 
     private func row(_ clone: AppClone) -> some View {
-        let status: RowStatus? = if case .updateAvailable = clone.installState {
-            RowStatus(text: "Доступно обновление", tone: .neutral)
-        } else {
-            RowStatus.live(for: clone.installState)
+        CloneRow(clone: clone, app: app, isBusy: store.busy.contains(clone.id), edit: { sheet = .edit(clone) }) {
+            tap(clone)
         }
-        return AppRowLayout(
-            title: clone.name,
-            status: status,
-            iconSize: IconSize.small
-        ) {
-            CloneIconView(clone: clone, app: app, size: IconSize.small)
-        } trailing: {
-            InstallButton(
-                state: clone.installState,
-                isBusy: store.busy.contains(clone.id),
-                subject: clone.name
-            ) {
-                tap(clone)
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { sheet = .edit(clone) }
-        .accessibilityAction(named: "Изменить клон") { sheet = .edit(clone) }
         .accessibilityIdentifier("clone-row-\(clone.number)")
     }
 
@@ -167,7 +147,7 @@ struct ClonesSection: View {
                 .font(.meta)
                 .foregroundStyle(.secondary)
             if let error = store.actionError {
-                Text(CloneError.message(for: error))
+                Text(CloneError.message(for: error, fallback: CloneError.installFallback))
                     .font(.meta)
                     .foregroundStyle(AppPalette.negative)
                     .accessibilityIdentifier("clones-error")

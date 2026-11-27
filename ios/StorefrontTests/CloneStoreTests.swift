@@ -90,16 +90,16 @@ struct CloneStoreTests {
         #expect(seeded.suggestedName == "Frame 5")
     }
 
-    @Test func aNameLeftAsOfferedIsNotSentAndTheServerNamesTheClone() async throws {
-        let (store, service, _) = make()
+    @Test func theNameTheSheetShowedIsAlwaysSentTrimmed() async throws {
+        let (store, service, _) = make(seeded: true)
         await store.load()
+        // The suggestion is only a guess at the server's next number; what was shown is what is sent.
         let clone = try await store.create(name: "  \(store.suggestedName) ", icon: nil)
-        #expect(clone.name == "Frame 2")
+        #expect(clone.name == "Frame 5")
 
         let custom = try await store.create(name: "Рабочий", icon: nil)
         #expect(custom.name == "Рабочий")
-        #expect(custom.number == 3)
-        #expect(await service.receivedKeys.count == 2)
+        #expect(await service.createdNames == ["Frame 5", "Рабочий"])
         store.stop()
     }
 
@@ -233,6 +233,14 @@ struct CloneStoreTests {
         #expect(CloneStore.clamped("Frame 2") == "Frame 2")
     }
 
+    @Test func fallbackWordingNamesWhatFailed() {
+        let unknown = APIError(code: .internal)
+        #expect(CloneError.message(for: unknown, fallback: CloneError.saveFallback) == "Не получилось сохранить изменения. Попробуйте ещё раз.")
+        #expect(CloneError.message(for: unknown, fallback: CloneError.removeFallback) == "Не получилось убрать клон. Попробуйте ещё раз.")
+        // Wording the server gave wins over the fallback.
+        #expect(CloneError.message(for: APIError(code: .cloneUnsupported), fallback: CloneError.removeFallback) == "Это приложение нельзя клонировать")
+    }
+
     // MARK: Wire format
 
     @Test func decodesTheCloneList() throws {
@@ -253,6 +261,23 @@ struct CloneStoreTests {
         #expect(clones[1].name == "Работа")
         #expect(clones[1].iconURL?.absoluteString == "https://cdn.example/c2.png")
         #expect(clones[1].installState == .preparing(progress: 0.4))
+    }
+
+    @Test func decodesThePrepareResponseThatIsTheInstallationOnly() throws {
+        let json = """
+        {"id":"i7","status":"READY_TO_INSTALL","status_reason":null,
+         "app":{"id":"a1","name":"Frame","icon_url":null},"version":"4.1","build_number":"41",
+         "preparation":{"stage":"DELIVERABLE","progress":1.0},"delivered_at":null,"updated_at":null,
+         "clone":{"id":"c7","number":4,"display_name":"Работа","icon_url":"https://cdn.example/c7.png"}}
+        """
+        let clone = AppClone(try JSONDecoder.api.decode(PreparedCloneDTO.self, from: Data(json.utf8)), appID: "a1")
+
+        #expect(clone.id == "c7")
+        #expect(clone.number == 4)
+        #expect(clone.name == "Работа")
+        #expect(clone.iconURL?.absoluteString == "https://cdn.example/c7.png")
+        #expect(clone.installState == .readyToInstall)
+        #expect(clone.installationID == "i7")
     }
 
     @Test func decodesTheCreateResponseAndTheCloneOfAnInstallation() throws {
@@ -277,6 +302,7 @@ struct CloneStoreTests {
         (ErrorCode.cloneUnsupported, "Это приложение нельзя клонировать"),
         (ErrorCode.clonesDisabled, "Клоны сейчас недоступны."),
         (ErrorCode.internal, CloneError.fallback),
+        (ErrorCode.notFound, CloneError.fallback),
         (ErrorCode.offline, "Нет связи с сервером. Проверьте интернет."),
     ])
     func errorWording(code: ErrorCode, text: String) {

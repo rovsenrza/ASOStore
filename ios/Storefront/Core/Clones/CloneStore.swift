@@ -58,8 +58,8 @@ final class CloneStore: ObservableObject {
     }
 
     /// The name the sheet offers: «<App> <number>» with the next number as far as this device knows. The
-    /// server owns the numbers (they are never reused), so a name left as offered is sent as nothing and
-    /// the server names the clone itself.
+    /// server owns the numbers (they are never reused), so it can be off by a few; what the sheet showed is
+    /// what is sent.
     var suggestedName: String {
         "\(appName) \(max(clones.map(\.number).max() ?? 1, 1) + 1)"
     }
@@ -100,8 +100,9 @@ final class CloneStore: ObservableObject {
     @discardableResult
     func create(name: String, icon: Data?) async throws -> AppClone {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sent = trimmed == suggestedName ? nil : trimmed
-        let clone = try await perform { try await self.service.create(appID: self.appID, name: sent, icon: icon, idempotencyKey: self.makeKey()) }
+        // Always the name the sheet showed: numbers are never reused, so the server's own default can differ
+        // from the suggestion.
+        let clone = try await perform { try await self.service.create(appID: self.appID, name: trimmed, icon: icon, idempotencyKey: self.makeKey()) }
         upsert(clone)
         autoInstall.insert(clone.id)
         actionError = nil
@@ -264,7 +265,8 @@ final class CloneStore: ObservableObject {
         }
     }
 
-    /// The server's list wins, except for clones with a request in flight here.
+    /// The server's list is the truth; clones whose install link was opened also use up one of the
+    /// polls they are watched for.
     private func merge(_ list: [AppClone]) {
         state = .loaded(list)
         for id in Array(watching.keys) {

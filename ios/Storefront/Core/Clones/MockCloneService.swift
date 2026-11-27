@@ -34,6 +34,8 @@ actor MockCloneService: CloneService {
     private var queuedFailures: [APIError] = []
     /// Every Idempotency-Key received, in order (tests check each user action got its own).
     private(set) var receivedKeys: [String] = []
+    /// The `display_name` of every create request (nil: none sent).
+    private(set) var createdNames: [String?] = []
 
     init(
         seeded: Bool = false,
@@ -72,6 +74,7 @@ actor MockCloneService: CloneService {
     func create(appID: String, name: String?, icon: Data?, idempotencyKey: String) async throws -> AppClone {
         try await pause()
         receivedKeys.append(idempotencyKey)
+        createdNames.append(name)
         try requireEnabled(appID)
         try failIfQueued()
         let key = Self.canonical(appID)
@@ -223,6 +226,8 @@ actor MockCloneService: CloneService {
     static func flatPNG(color: UIColor, side: CGFloat = 256) -> Data {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
         return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).pngData { context in
             color.setFill()
             context.fill(CGRect(x: 0, y: 0, width: side, height: side))

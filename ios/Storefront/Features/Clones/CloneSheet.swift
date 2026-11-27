@@ -18,6 +18,8 @@ struct CloneSheet: View {
     @State private var showsPicker = false
     @State private var cropSource: UIImage?
     @State private var showsCrop = false
+    /// A picked picture is being read (off the main actor): a spinner sits on the icon.
+    @State private var isReadingPicture = false
     @State private var errorText: String?
     @State private var isSaving = false
     @State private var confirmsRemoval = false
@@ -139,7 +141,10 @@ struct CloneSheet: View {
                 showsPicker = true
             } label: {
                 icon
+                    .opacity(isReadingPicture ? 0.4 : 1)
+                    .overlay { if isReadingPicture { ProgressView() } }
             }
+            .disabled(isReadingPicture)
             .buttonStyle(PressableStyle(scale: 0.96))
             .accessibilityLabel("Значок клона. Сменить")
             .accessibilityIdentifier("clone-icon")
@@ -153,6 +158,7 @@ struct CloneSheet: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
+            .disabled(isReadingPicture)
             .buttonStyle(RowPressStyle())
             .accessibilityHidden(true)
 
@@ -298,17 +304,26 @@ struct CloneSheet: View {
     // MARK: Actions
 
     private func load(_ item: PhotosPickerItem) async {
-        defer { pickerItem = nil }
+        defer {
+            pickerItem = nil
+            isReadingPicture = false
+        }
         errorText = nil
+        isReadingPicture = true
         do {
             guard let data = try await item.loadTransferable(type: Data.self) else { throw CloneIconError.unreadable }
-            cropSource = try SquareCrop.decode(data)
+            cropSource = try await SquareCrop.decode(data)
             showsCrop = true
         } catch let error as CloneIconError {
             errorText = error.message
         } catch {
             errorText = CloneIconError.unreadable.message
         }
+    }
+
+    /// What to say when the server gave no wording of its own: creating and saving fail differently.
+    private var failureFallback: String {
+        editedClone == nil ? CloneError.fallback : CloneError.saveFallback
     }
 
     private func submit() async {
@@ -328,9 +343,9 @@ struct CloneSheet: View {
         } catch is CancellationError {
             return
         } catch let error as APIError {
-            errorText = CloneError.message(for: error)
+            errorText = CloneError.message(for: error, fallback: failureFallback)
         } catch {
-            errorText = CloneError.fallback
+            errorText = failureFallback
         }
     }
 
@@ -342,9 +357,9 @@ struct CloneSheet: View {
             try await store.delete(clone)
             dismiss()
         } catch let error as APIError {
-            errorText = CloneError.message(for: error)
+            errorText = CloneError.message(for: error, fallback: CloneError.removeFallback)
         } catch {
-            errorText = CloneError.fallback
+            errorText = CloneError.removeFallback
         }
     }
 }

@@ -22,6 +22,8 @@ struct AppDetailView: View {
     @State private var barBottom: CGFloat = 0
     @State private var width: CGFloat = 0
     @State private var viewer: ScreenshotSelection?
+    /// The clones section has been shown on this page.
+    @State private var clonesShown = false
     @Namespace private var screenshotZoom
 
     init(app: StoreApp) {
@@ -29,9 +31,11 @@ struct AppDetailView: View {
     }
 
     /// The clones section needs a service, the server's `clones_enabled` and the app on this device.
+    /// Once shown on this page it stays: the app itself going to `preparing` (an update or reinstall) must
+    /// not destroy the section's store, which holds the clones' polling and pending installs.
     private var clonesService: (any CloneService)? {
         guard hasDetail, let cloneService, CloneFeature.clonesEnabled(for: app),
-              CloneFeature.isOnThisDevice(installations.state(for: app)) else { return nil }
+              clonesShown || CloneFeature.isOnThisDevice(installations.state(for: app)) else { return nil }
         return cloneService
     }
 
@@ -69,6 +73,9 @@ struct AppDetailView: View {
                     .padding(.bottom, AppSpacing.compact)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
+        }
+        .onChangeCompat(of: clonesService != nil, initial: true) { shown in
+            if shown { clonesShown = true }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

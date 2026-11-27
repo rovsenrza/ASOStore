@@ -34,7 +34,8 @@ nonisolated enum SquareCrop {
     }
 
     /// Reads a picked picture upright and no larger than needed. A short side under 180 px is refused.
-    static func decode(_ data: Data) throws -> UIImage {
+    /// Runs off the main actor: decoding a 12-megapixel photograph takes a noticeable moment.
+    @concurrent static func decode(_ data: Data) async throws -> UIImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -48,7 +49,8 @@ nonisolated enum SquareCrop {
     }
 
     /// The crop as a square PNG, 1024 px. A PNG over 5 MB (a busy photograph) is drawn again smaller.
-    static func render(_ image: UIImage, crop: CGRect) -> Data? {
+    /// Runs off the main actor.
+    @concurrent static func render(_ image: UIImage, crop: CGRect) async -> Data? {
         for side in [outputSide, 768, 512] {
             if let data = png(image, crop: crop, side: side), data.count <= maxBytes { return data }
         }
@@ -57,10 +59,16 @@ nonisolated enum SquareCrop {
 
     static func png(_ image: UIImage, crop: CGRect, side: Int) -> Data? {
         guard crop.width > 0 else { return nil }
+        // 8-bit sRGB, opaque: what the server's PNG check expects (not an extended-range or alpha PNG).
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
         let factor = CGFloat(side) / crop.width
-        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).pngData { _ in
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).pngData { context in
+            // A picture with transparency lands on white, not black.
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: side, height: side))
             image.draw(in: CGRect(x: -crop.minX * factor, y: -crop.minY * factor, width: image.size.width * factor, height: image.size.height * factor))
         }
     }

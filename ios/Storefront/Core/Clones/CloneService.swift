@@ -22,7 +22,8 @@ nonisolated protocol CloneService: Sendable {
     /// `DELETE /clones/{clone}` → 204.
     func delete(cloneID: String, idempotencyKey: String) async throws
 
-    /// `POST /clones/{clone}/prepare` → the installation (install, reinstall, update), merged as in `create`.
+    /// `POST /clones/{clone}/prepare` → the installation only (install, reinstall, update); its `clone` names the
+    /// clone. The live service builds the result with `PreparedCloneDTO`.
     func prepare(cloneID: String, idempotencyKey: String) async throws -> AppClone
 
     /// `POST /installations/{id}/authorize`: the `itms-services` link of a ready clone.

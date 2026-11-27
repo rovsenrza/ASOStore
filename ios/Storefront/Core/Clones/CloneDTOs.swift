@@ -20,7 +20,7 @@ nonisolated struct CloneRefDTO: Codable, Hashable, Sendable {
     let iconUrl: URL?
 }
 
-/// `POST /apps/{app}/clones` (202 or 200) and `POST /clones/{clone}/prepare`.
+/// `POST /apps/{app}/clones` (202 or 200): the new clone and its installation.
 nonisolated struct CloneInstallationDTO: Codable, Hashable, Sendable {
     let clone: CloneDTO
     let installation: InstallationDTO
@@ -39,11 +39,42 @@ extension AppClone {
         )
     }
 
-    /// The clone as the create and prepare responses describe it: the installation is the
-    /// fresher word on the state and names the installation to follow.
+    /// The clone as the create response describes it: the installation is the fresher word on the
+    /// state and names the installation to follow.
     init(_ dto: CloneInstallationDTO, appID: String) {
         self.init(dto.clone, appID: appID)
         installState = dto.installation.installState
         installationID = dto.installation.id
     }
 }
+
+/// `POST /clones/{clone}/prepare` answers with the installation only; its `clone` says which clone.
+/// (`InstallationDTO` does not decode `clone` yet, so the same payload is read twice.)
+nonisolated struct PreparedCloneDTO: Decodable, Hashable, Sendable {
+    let installation: InstallationDTO
+    let clone: CloneRefDTO
+
+    private enum CodingKeys: String, CodingKey {
+        case clone
+    }
+
+    init(from decoder: any Decoder) throws {
+        installation = try InstallationDTO(from: decoder)
+        clone = try decoder.container(keyedBy: CodingKeys.self).decode(CloneRefDTO.self, forKey: .clone)
+    }
+}
+
+extension AppClone {
+    init(_ dto: PreparedCloneDTO, appID: String) {
+        self.init(
+            id: dto.clone.id,
+            appID: appID,
+            number: dto.clone.number,
+            name: dto.clone.displayName,
+            iconURL: dto.clone.iconUrl,
+            installState: dto.installation.installState,
+            installationID: dto.installation.id
+        )
+    }
+}
+

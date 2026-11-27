@@ -13,6 +13,8 @@ struct SquareCropView: View {
     @GestureState private var pinch: CGFloat = 1
     @GestureState private var drag: CGSize = .zero
     @State private var failed = false
+    /// «Готово» is drawing the 1024 px PNG (off the main actor).
+    @State private var isRendering = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -41,8 +43,12 @@ struct SquareCropView: View {
                     Button("Отмена", action: onCancel)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Готово") { finish(viewport: viewport) }
-                        .fontWeight(.semibold)
+                    if isRendering {
+                        ProgressView()
+                    } else {
+                        Button("Готово") { Task { await finish(viewport: viewport) } }
+                            .fontWeight(.semibold)
+                    }
                 }
             }
         }
@@ -91,9 +97,12 @@ struct SquareCropView: View {
             .accessibilityHint("Без жестов берётся центр картинки. Нажмите «Готово».")
     }
 
-    private func finish(viewport: CGFloat) {
+    private func finish(viewport: CGFloat) async {
+        guard !isRendering else { return }
+        isRendering = true
+        defer { isRendering = false }
         let rect = SquareCrop.cropRect(imageSize: image.size, viewport: viewport, zoom: zoom, offset: offset)
-        guard let data = SquareCrop.render(image, crop: rect), let preview = UIImage(data: data) else {
+        guard let data = await SquareCrop.render(image, crop: rect), let preview = UIImage(data: data) else {
             failed = true
             return
         }
