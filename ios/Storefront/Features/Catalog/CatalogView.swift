@@ -242,6 +242,8 @@ struct CatalogAppList: View {
     let retry: () -> Void
     @Environment(\.catalog) private var catalog
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     init(model: CatalogListModel, source: String, meta: AppRowMeta = .none, retry: @escaping () -> Void) {
         self.model = model
         self.source = source
@@ -255,19 +257,21 @@ struct CatalogAppList: View {
             SkeletonRows()
                 .transition(.opacity)
         case .loaded(let apps):
-            LazyVStack(spacing: 0) {
-                ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
-                    StoreAppRow(app: app, source: source, meta: meta)
-                        .popIn(index)
-                        .onAppear {
-                            Task { await model.loadMore(after: app, catalog) }
-                        }
-                    if app.id != apps.last?.id {
-                        RowSeparator()
+            VStack(spacing: AppSpacing.cozy) {
+                // A grid of big-icon cards, not a store list: two columns, more at large widths,
+                // one at accessibility text sizes.
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 300 : 150), spacing: AppSpacing.cozy)], spacing: AppSpacing.cozy) {
+                    ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
+                        IconCard(app: app, source: source, meta: meta, width: nil)
+                            .popIn(index % 12)
+                            .onAppear {
+                                Task { await model.loadMore(after: app, catalog) }
+                            }
                     }
                 }
                 footer
             }
+            .padding(.vertical, AppSpacing.compact)
         default:
             StateContainerView(state: model.state, retry: retry) { _ in EmptyView() }
                 .frame(minHeight: 320)
